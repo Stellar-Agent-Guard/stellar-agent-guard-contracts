@@ -38,6 +38,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 # 4. Unit + integration tests
 cargo test
+#    Adding or removing tests? Update the "N tests" count in README.md (Quick
+#    Start and Testing & CI) in the same PR. scripts/verify-readme.sh sums the
+#    `test result: ok. N passed` lines and fails CI if the README disagrees.
 
 # 4b. The same suite under the release profile (issue #121). The shipped
 #     artifact is release-mode wasm, so CI runs `cargo test --release` as well:
