@@ -136,6 +136,8 @@ process.
 
 Full recipient/amount enforcement — spend caps, allowlists, per-transaction limits — is native and automatic for SAC token transfers (`transfer`/`transfer_from`), since these are the calls whose arguments the Soroban auth context exposes for inspection. For other Soroban contract calls made by the guarded account (arbitrary DEX/lending/protocol calls), the policy engine still enforces account-level gates — admin freeze, dead-man switch, pause, and the active window (`active_from` / `active_until`) — but per-call amount/recipient limits and rolling-window spend accounting are not applied to non-SAC calls; extending fine-grained enforcement to arbitrary calls is tracked as a v2 item, not implied as already covered. Full statement: [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing) (canonical; this paragraph is kept word-for-word identical by `scripts/check-enforcement-scope.sh`). Elaborated with tables in [docs/enforcement-scope.md](docs/enforcement-scope.md).
 
+A SAC context is only classified as a transfer when the guarded account is the `from` party; `transfer_from` additionally requires the guarded account to be the `spender`. A context naming another party (even with the guard as `to`) is denied as `UnknownContract` and is never scored against the window. Party binding is specified in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
+
 **Maximum exposure.** For a policy with `per_tx_cap = P`, `window_cap = W`, and
 `window_secs = S`: both disabled → balance-limited; per-tx only → `P` per call,
 unbounded over time; window only → `W` per call and `W` per rolling `S` seconds;
