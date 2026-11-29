@@ -136,6 +136,8 @@ process.
 
 Full recipient/amount enforcement — spend caps, allowlists, per-transaction limits — is native and automatic for SAC token transfers (`transfer`/`transfer_from`), since these are the calls whose arguments the Soroban auth context exposes for inspection. For other Soroban contract calls made by the guarded account (arbitrary DEX/lending/protocol calls), the policy engine still enforces account-level gates — admin freeze, dead-man switch, pause, and the active window (`active_from` / `active_until`) — but per-call amount/recipient limits and rolling-window spend accounting are not applied to non-SAC calls; extending fine-grained enforcement to arbitrary calls is tracked as a v2 item, not implied as already covered. Full statement: [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing) (canonical; this paragraph is kept word-for-word identical by `scripts/check-enforcement-scope.sh`). Elaborated with tables in [docs/enforcement-scope.md](docs/enforcement-scope.md).
 
+A SAC context is only classified as a transfer when the guarded account is the `from` party; `transfer_from` additionally requires the guarded account to be the `spender`. A context naming another party (even with the guard as `to`) is denied as `UnknownContract` and is never scored against the window. Party binding is specified in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
+
 **Maximum exposure.** For a policy with `per_tx_cap = P`, `window_cap = W`, and
 `window_secs = S`: both disabled → balance-limited; per-tx only → `P` per call,
 unbounded over time; window only → `W` per call and `W` per rolling `S` seconds;
@@ -155,10 +157,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 290 tests, isolated (no network)
+cargo test                                      # 299 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 290 passed; 0 failed
+#   summed across every test binary: 299 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -175,7 +177,7 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `290` above is a claim CI checks, so it cannot rot silently here:
+The `299` above is a claim CI checks, so it cannot rot silently here:
 `scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
 they differ from the `N tests` number stated in this README. When you add or remove
 tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
@@ -1166,13 +1168,13 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-290 tests (unit + integration) cover the policy decision engine — including the regression
+299 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **290 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **299 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
