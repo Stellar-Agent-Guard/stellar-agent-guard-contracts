@@ -1119,12 +1119,13 @@ impl Harness {
         self.transfer_blocked_reason(to, amount);
     }
 
-    /// Signed `transfer_from` expected to be allowed, with `h.other` as the
-    /// spender (deliberately not an allowlisted recipient: a `transfer_from`
-    /// that read args[1] as the recipient would block here).
+    /// Signed `transfer_from` expected to be allowed, with the guard as both
+    /// `from` and spender (issue #10). The guard is deliberately not an
+    /// allowlisted recipient: a `transfer_from` that read args[1] as the
+    /// recipient would block here, so the #370 offset check still holds.
     fn transfer_from(&mut self, to: &Address, amount: i128) {
         let from = self.guard.clone();
-        let spender = self.other.clone();
+        let spender = self.guard.clone();
         let root = self.transfer_from_invocation(&from, &spender, to, amount);
         let entry = self.guard_entry(&root);
         self.enforce(entry);
@@ -1133,8 +1134,9 @@ impl Harness {
 
     /// Signed `transfer_from` expected to be blocked, returning the host log.
     /// The expected reason comes from the pre-flight `check` (the same
-    /// asset/recipient/amount decision path: `transfer_from` differs only in
-    /// the two leading argument positions, neither of which the guard reads).
+    /// asset/recipient/amount decision path: both leading party positions are
+    /// bound to the guard, so only the recipient/amount positions differ in
+    /// what the guard scores).
     fn transfer_from_blocked_reason(&mut self, to: &Address, amount: i128) -> std::string::String {
         let expected =
             match PolicyEngineClient::new(&self.env, &self.guard).check(&self.asset, to, &amount) {
@@ -1148,7 +1150,7 @@ impl Harness {
             };
 
         let from = self.guard.clone();
-        let spender = self.other.clone();
+        let spender = self.guard.clone();
         let root = self.transfer_from_invocation(&from, &spender, to, amount);
         let entry = self.guard_entry(&root);
         self.enforce(entry);
@@ -2730,9 +2732,10 @@ fn empty_assets_policy_is_recoverable_by_adding_an_asset() {
 /// `MockAsset::transfer_from` through host routing, so the arg list the guard
 /// parses is the one the host constructed.
 ///
-/// The spender (`h.other`) is deliberately *not* an allowlisted recipient: if
-/// the parser read the recipient from args[1] instead of args[2], the admitted
-/// case below would block with `recipient_not_allowed`.
+/// The guard is both `from` and spender (issue #10) and is deliberately *not*
+/// an allowlisted recipient: if the parser read the recipient from args[1]
+/// instead of args[2], the admitted case below would block with
+/// `recipient_not_allowed`.
 #[test]
 fn transfer_from_host_routed_admits_under_caps_and_blocks_over_cap() {
     let mut h = Harness::new();
