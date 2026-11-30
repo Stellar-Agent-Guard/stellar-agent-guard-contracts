@@ -1,0 +1,83 @@
+name: Dependency risk report
+
+# Issue #633: a non-blocking, scheduled report of advisory-affected dependencies.
+# It is deliberately a separate workflow rather than a job in ci.yml: `schedule`
+# is a workflow-level trigger, and putting it in ci.yml would also run the
+# required `ci`, `msrv`, and `wasm-reproducible` jobs every week. This workflow
+# never changes Cargo.lock or any release artifact — it only publishes a report.
+on:
+  schedule:
+    # Weekly: fresh visibility into new advisories without blocking merges.
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-risk-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Advisory findings must not fail the run: this is a visibility report, not
+    # a merge gate (the blocking check stays `cargo-deny-action` in ci.yml).
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      # Same pin as CI: the report describes the dependency graph the pinned
+      # toolchain and lockfile actually resolve (issue #67).
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
+          if [[ -z "$channel" ]]; then
+            echo "rust-toolchain.toml declares no [toolchain] channel" >&2
+            exit 1
+          fi
+          echo "Pinned channel: $channel"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustc --version
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          # The resolved graph and the policy that judges it: either change
+          # must produce a fresh report, never a cached one.
+          key: ${{ runner.os }}-cargo-deny-${{ hashFiles('Cargo.lock', 'deny.toml') }}
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
+      # `|| true` is the non-blocking half: any advisory, license, or source
+      # finding is captured in the report instead of failing the scheduled run.
+      - name: Run dependency risk report (non-blocking)
+        run: |
+          set +e
+          cargo deny check > "$RUNNER_TEMP/deny-report.txt" 2>&1
+          status=$?
+          echo "cargo-deny exit status: $status (recorded, never failing this run)"
+          exit 0
+
+      - name: Publish dependency risk report to job summary
+        run: |
+          {
+            echo "## Dependency risk report (non-blocking)"
+            echo ""
+            echo "Scheduled report of advisory-affected dependencies, produced from"
+            echo "\`Cargo.lock\` and \`deny.toml\`. Every RUSTSEC ID below links to"
+            echo "<https://rustsec.org/advisories/>; the affected package and version"
+            echo "appear next to it in the cargo-deny output. This report does not"
+            echo "alter Cargo.lock or any release artifact."
+            echo ""
+            echo "### cargo-deny output"
+            echo ""
+            echo '```'
+            # Turn bare RUSTSEC IDs into advisory links without changing the
+            # report text the tool produced.
+            sed -E 's#(RUSTSEC-[0-9]{4}-[0-9]{4})#[\1](https://rustsec.org/advisories/\1)#g' \
+              "$RUNNER_TEMP/deny-report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
