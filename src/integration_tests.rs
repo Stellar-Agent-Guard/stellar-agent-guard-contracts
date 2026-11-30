@@ -1119,12 +1119,13 @@ impl Harness {
         self.transfer_blocked_reason(to, amount);
     }
 
-    /// Signed `transfer_from` expected to be allowed, with `h.other` as the
-    /// spender (deliberately not an allowlisted recipient: a `transfer_from`
-    /// that read args[1] as the recipient would block here).
+    /// Signed `transfer_from` expected to be allowed, with the guard as both
+    /// `from` and spender (issue #10). The guard is deliberately not an
+    /// allowlisted recipient: a `transfer_from` that read args[1] as the
+    /// recipient would block here, so the #370 offset check still holds.
     fn transfer_from(&mut self, to: &Address, amount: i128) {
         let from = self.guard.clone();
-        let spender = self.other.clone();
+        let spender = self.guard.clone();
         let root = self.transfer_from_invocation(&from, &spender, to, amount);
         let entry = self.guard_entry(&root);
         self.enforce(entry);
@@ -1133,8 +1134,9 @@ impl Harness {
 
     /// Signed `transfer_from` expected to be blocked, returning the host log.
     /// The expected reason comes from the pre-flight `check` (the same
-    /// asset/recipient/amount decision path: `transfer_from` differs only in
-    /// the two leading argument positions, neither of which the guard reads).
+    /// asset/recipient/amount decision path: both leading party positions are
+    /// bound to the guard, so only the recipient/amount positions differ in
+    /// what the guard scores).
     fn transfer_from_blocked_reason(&mut self, to: &Address, amount: i128) -> std::string::String {
         let expected =
             match PolicyEngineClient::new(&self.env, &self.guard).check(&self.asset, to, &amount) {
@@ -1148,7 +1150,7 @@ impl Harness {
             };
 
         let from = self.guard.clone();
-        let spender = self.other.clone();
+        let spender = self.guard.clone();
         let root = self.transfer_from_invocation(&from, &spender, to, amount);
         let entry = self.guard_entry(&root);
         self.enforce(entry);
@@ -1570,6 +1572,60 @@ impl Harness {
         let signature: Val = BytesN::<64>::from_array(&self.env, &sig).into_val(&self.env);
         self.env
             .try_invoke_contract_check_auth::<GuardError>(guard, &payload, signature, &contexts)
+    }
+
+    /// Build a raw SAC `transfer` auth context with an explicit `from` party.
+    fn transfer_context(&self, from: &Address, to: &Address, amount: i128) -> Context {
+        let args = vec![
+            &self.env,
+            from.clone().into_val(&self.env),
+            to.clone().into_val(&self.env),
+            amount.into_val(&self.env),
+        ];
+        Context::Contract(ContractContext {
+            contract: self.asset.clone(),
+            fn_name: Symbol::new(&self.env, "transfer"),
+            args,
+        })
+    }
+
+    /// Build a raw SAC `transfer_from` auth context with explicit parties.
+    fn transfer_from_context(
+        &self,
+        from: &Address,
+        spender: &Address,
+        to: &Address,
+        amount: i128,
+    ) -> Context {
+        let args = vec![
+            &self.env,
+            from.clone().into_val(&self.env),
+            spender.clone().into_val(&self.env),
+            to.clone().into_val(&self.env),
+            amount.into_val(&self.env),
+        ];
+        Context::Contract(ContractContext {
+            contract: self.asset.clone(),
+            fn_name: Symbol::new(&self.env, "transfer_from"),
+            args,
+        })
+    }
+
+    /// Sign a host-computed invocation and invoke `__check_auth` over exactly
+    /// the supplied contexts. Used for call shapes the mock asset cannot route
+    /// itself (a non-guard `from`, or `transfer_from`).
+    fn invoke_check_auth_context(
+        &mut self,
+        root: &SorobanAuthorizedInvocation,
+        context: Context,
+    ) -> Result<(), Result<GuardError, InvokeError>> {
+        let nonce = self.guard_nonce;
+        self.guard_nonce += 1;
+        let payload = self.payload(nonce, root);
+        let sig = self.agent.sign(&payload).to_bytes();
+        let contexts = vec![&self.env, context];
+        let guard = self.guard.clone();
+        self.invoke_check_auth_raw(&guard, &payload, &sig, &contexts)
     }
 
     /// Invoke `__check_auth` with explicit raw payload and raw signature bytes.
@@ -2384,6 +2440,81 @@ fn rolling_window_cap_blocks_and_recovers_after_expiry() {
     h.transfer(&recv, 30); // ok again -> window is genuinely rolling
 }
 
+/// SPEC §11 scenario 3, automated: cap hit → blocked → rollover restores
+/// spending → exact-boundary membership.
+///
+/// The testnet proof (SPEC §11 scenario 3, fixture `tests/fixtures/README.md` §3)
+/// used the same window — `window_secs = 60`, `window_cap = 150`, spend 50, then
+/// 110 is blocked — but proving the window is *rolling* required waiting out the
+/// 60-second window in wall-clock time. In the Soroban test env that wait is a
+/// ledger-timestamp jump, so the scenario is deterministic and belongs in CI.
+///
+/// Sequence note: this is the dedicated minimal scenario-3 case. The exact-boundary
+/// arithmetic is not re-derived here — it is pinned by the `src/window.rs` unit
+/// fixtures `exact_boundary_semantics` (an entry at `ts + window_secs == now` is
+/// exactly expired) and `prune_boundary_is_addition_form_at_zero_timestamp` — and
+/// multi-rollover budget recovery belongs to
+/// `agent_runtime_lifecycle_simulation_continuous_heartbeat_loop_and_spends`.
+/// This test only asserts the rollover as observed through the contract boundary
+/// (`auth_checked` admit/deny plus `status().window_remaining`).
+#[test]
+fn spec_11_scenario_3_window_rollover_restores_spending() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    // The window the live fixture used: a 150-unit cap over a 60-second window.
+    // `per_tx_cap` is set to 150 (the largest value §8 allows with that window
+    // cap) rather than the fixture's historical 1000, which current validation
+    // rejects as `PerTxCapExceedsWindowCap`; no transfer below trips it.
+    p.per_tx_cap = 150;
+    p.window_secs = 60;
+    p.window_cap = 150;
+    h.install_policy(&p);
+
+    // Away from timestamp 0, so the boundary is the addition form
+    // (`ts + window_secs`) rather than a saturated subtraction.
+    let t0 = 1_000_000u64;
+    h.set_time(t0);
+
+    // §11 scenario 3, step 1 — a policy-respecting spend inside the window.
+    h.transfer(&recv, 50);
+
+    // Step 2 — the later transfer pushes the cumulative total past `window_cap`
+    // and is blocked. The denied attempt does not consume budget (SPEC §6.0), so
+    // headroom is still exactly the admitted 50.
+    h.transfer_expect_blocked(&recv, 110); // 50 + 110 = 160 > 150
+    assert_eq!(h.status().window_remaining, Some(100)); // 150 - 50
+
+    // Step 3 — still inside the window: the admission at `t0` is live, so the
+    // identical transfer stays blocked. This is the retention half of the
+    // boundary rule the `src/window.rs` fixtures pin.
+    h.set_time(t0 + p.window_secs - 1);
+    h.transfer_expect_blocked(&recv, 110);
+    assert_eq!(h.status().window_remaining, Some(100));
+
+    // Step 4 — `window_secs + 1`: the spend admitted at `t0` has aged out, so
+    // the same transfer is admitted now. This is the rollover the testnet run
+    // had to wait 60 real seconds for.
+    h.set_time(t0 + p.window_secs + 1);
+    h.transfer(&recv, 110);
+    assert_eq!(h.status().window_remaining, Some(40)); // 150 - 110
+
+    // Step 5 — exact-boundary membership for the *new* admission: one second
+    // before `admitted_at + window_secs` it still counts, so 41 is over the cap
+    // and blocked...
+    let admitted_at = t0 + p.window_secs + 1;
+    h.set_time(admitted_at + p.window_secs - 1);
+    h.transfer_expect_blocked(&recv, 41); // 110 + 41 = 151 > 150
+    assert_eq!(h.status().window_remaining, Some(40));
+
+    // ...and at exactly `admitted_at + window_secs` it is expired (SPEC §3.1:
+    // `ts + window_secs == now`), so the full cap is available again. That is
+    // rolling-window membership, not a fixed-bucket reset.
+    h.set_time(admitted_at + p.window_secs);
+    h.transfer(&recv, 150);
+    assert_eq!(h.status().window_remaining, Some(0));
+}
+
 #[test]
 fn disabled_window_cap_writes_no_window_entries() {
     // Issue #20: `window_cap = 0` disables the rolling window, so a caps-only
@@ -2667,9 +2798,10 @@ fn empty_assets_policy_is_recoverable_by_adding_an_asset() {
 /// `MockAsset::transfer_from` through host routing, so the arg list the guard
 /// parses is the one the host constructed.
 ///
-/// The spender (`h.other`) is deliberately *not* an allowlisted recipient: if
-/// the parser read the recipient from args[1] instead of args[2], the admitted
-/// case below would block with `recipient_not_allowed`.
+/// The guard is both `from` and spender (issue #10) and is deliberately *not*
+/// an allowlisted recipient: if the parser read the recipient from args[1]
+/// instead of args[2], the admitted case below would block with
+/// `recipient_not_allowed`.
 #[test]
 fn transfer_from_host_routed_admits_under_caps_and_blocks_over_cap() {
     let mut h = Harness::new();
@@ -8195,4 +8327,106 @@ fn remove_recipient_present_removes() {
     );
     assert_eq!(h.status().policy_revision, 2);
     assert_eq!(event_revision, 2);
+}
+
+// ── Issue #10: the guarded account must be the transfer's `from` ───────────
+//
+// These are host-routed through `try_invoke_contract_check_auth`, so the
+// contexts cross the real custom-account verification path. `MockAsset` can
+// only route `transfer(from, to, amount)` where `from` is the caller; raw
+// contexts cover the crafted/unusual routings that motivated the issue. The
+// host discards events emitted by a failed `__check_auth` frame, so blocked
+// cases assert the exact error and the absence of state changes.
+
+#[test]
+fn transfer_from_the_guard_is_parsed_and_scored() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_cap = 100;
+    h.install_policy(&policy);
+
+    // The normal host-routed path: MockAsset calls `guard.require_auth()` with
+    // the guard in args[0], so it must remain an AssetTransfer and debit the
+    // rolling window.
+    let recv = h.recv.clone();
+    h.transfer(&recv, 5);
+
+    assert_eq!(h.stored_window().unwrap().total, 5);
+    assert_eq!(h.balance(&h.recv), 5);
+}
+
+#[test]
+fn transfer_naming_the_guard_as_to_is_unknown_and_not_scored() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_cap = 100;
+    policy.allow_any_recipient = true;
+    h.install_policy(&policy);
+
+    let root = h.transfer_invocation(&h.other, &h.guard, 5);
+    let context = h.transfer_context(&h.other, &h.guard, 5);
+    let result = h.invoke_check_auth_context(&root, context);
+
+    assert_eq!(result, Err(Ok(GuardError::UnknownContract)));
+    let window = h
+        .stored_window()
+        .expect("set_policy persists an empty window");
+    assert_eq!(window.total, 0);
+    assert!(window.entries.is_empty());
+    assert_eq!(h.balance(&h.guard), 1_000_000_000);
+}
+
+#[test]
+fn transfer_with_an_unrelated_from_is_unknown_and_not_scored() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_cap = 100;
+    h.install_policy(&policy);
+
+    let root = h.transfer_invocation(&h.other, &h.recv, 5);
+    let context = h.transfer_context(&h.other, &h.recv, 5);
+    let result = h.invoke_check_auth_context(&root, context);
+
+    assert_eq!(result, Err(Ok(GuardError::UnknownContract)));
+    let window = h
+        .stored_window()
+        .expect("set_policy persists an empty window");
+    assert_eq!(window.total, 0);
+    assert!(window.entries.is_empty());
+    assert_eq!(h.balance(&h.recv), 0);
+}
+
+#[test]
+fn transfer_from_with_a_non_self_spender_is_unknown_and_not_scored() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_cap = 100;
+    h.install_policy(&policy);
+
+    let root = h.transfer_from_invocation(&h.guard, &h.other, &h.recv, 5);
+    let context = h.transfer_from_context(&h.guard, &h.other, &h.recv, 5);
+    let result = h.invoke_check_auth_context(&root, context);
+
+    assert_eq!(result, Err(Ok(GuardError::UnknownContract)));
+    let window = h
+        .stored_window()
+        .expect("set_policy persists an empty window");
+    assert_eq!(window.total, 0);
+    assert!(window.entries.is_empty());
+}
+
+#[test]
+fn transfer_from_with_the_guard_as_spender_is_parsed_and_scored() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_cap = 100;
+    h.install_policy(&policy);
+
+    let root = h.transfer_from_invocation(&h.guard, &h.guard, &h.recv, 5);
+    let context = h.transfer_from_context(&h.guard, &h.guard, &h.recv, 5);
+    let result = h.invoke_check_auth_context(&root, context);
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(h.emitted_allowed_auth_count(), 1);
+    assert_eq!(h.stored_window().unwrap().total, 5);
 }
