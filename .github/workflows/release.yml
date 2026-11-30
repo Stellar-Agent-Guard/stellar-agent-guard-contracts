@@ -143,13 +143,14 @@ jobs:
             dist/stellar_agent_guard_contracts.wasm.sha256
             dist/provenance.txt
             dist/sbom.cdx.json
-          # Issue #635: every release notes must identify which impact categories it
+          # Issue #635: the generated release notes cover *what* changed; this
+          # body is prepended to them and makes every release state which impact categories it
           # touches (policy, ABI, storage, events) so consumers can assess upgrade
-          # risk without reading every commit. A filled-in example lives at
-          # docs/operations/release-notes-sample.md.
+          # risk without reading every commit. Keeping
+          # `generate_release_notes: true` means the commit/PR list is not lost.
+          # A filled-in example lives at docs/operations/release-notes-sample.md.
+          generate_release_notes: true
           body: |
-            # Release ${{ github.ref_name }}
-
             ## Security-impacting changes
             Indicate which categories this release touches (check all that apply):
 
@@ -160,11 +161,9 @@ jobs:
             - [ ] **Storage** — storage keys, types, footprint, or TTL management.
             - [ ] **Events** — emitted events, event names, topics, or diagnostic payloads.
 
-            If any box is checked, review the [migration guide](docs/operations/migration-guide.md)
+            If any box is checked, review the
+            [migration guide](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/docs/operations/migration-guide.md)
             before upgrading and record the impact here so consumers can assess upgrade risk.
-
-            ## Changelog
-            <!-- Summarize user-facing changes here. -->
 
             ## Verification
             - Full CI gate green (format, clippy, tests, wasm build).

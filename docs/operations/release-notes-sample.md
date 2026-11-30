@@ -1,8 +1,8 @@
 # Sample release note — v0.2.0 (illustrative)
 
-This is a worked example of the release-notes template used by the
-[release workflow](.github/workflows/release.yml). Replace the placeholder
-sections with the actual changes for each release.
+This is a worked example of the security-impact section the
+[release workflow](../../.github/workflows/release.yml) prepends to every release.
+Replace the placeholder sections with the actual changes for each release.
 
 ## Security-impacting changes
 Indicate which categories this release touches (check all that apply):
@@ -27,3 +27,5 @@ Because the **ABI** box is checked, this release requires migration review: see 
 ## Verification
 - Full CI gate green (format, clippy, tests, wasm build).
 - SBOM and build provenance attached.
+
+See the [release checklist](../release-checklist.md) for the full cut procedure.

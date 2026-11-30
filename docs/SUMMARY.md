@@ -6,6 +6,7 @@
 * [Operations](operations/)
   * [Deployment Runbook](operations/deployment-runbook.md)
   * [Migrating a Funded Agent Wallet](operations/migration-guide.md)
+  * [Sample Release Note — Security-Impact Categories](operations/release-notes-sample.md)
   * [Incident Playbook — DMS-Frozen, Admin Key Lost](operations/incident-playbook-admin-key-lost.md)
   * [Rollback and Policy Recovery](operations/rollback-and-recovery.md)
   * [Incident Evidence Bundle](operations/incident-evidence-bundle.md)
