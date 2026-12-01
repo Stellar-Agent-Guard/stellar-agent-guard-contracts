@@ -13,11 +13,16 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Bounded smoke run for `check_auth_full_path`.
+  # Companion target `policy_config_deserialization` runs in `.github/workflows/ci.yml`
+  # and uploads crash reproducers to `fuzz/artifacts/policy_config_deserialization/`.
+  # See `fuzz/README.md` for the full corpus triage, minimization, and retention policy.
   check-auth-full-path:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+
       - uses: dtolnay/rust-toolchain@nightly
         id: toolchain
 
