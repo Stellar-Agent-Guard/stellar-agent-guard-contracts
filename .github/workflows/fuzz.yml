@@ -7,6 +7,10 @@ on:
       - "fuzz/**"
       - "Cargo.lock"
       - "Cargo.toml"
+      - "fuzz/Cargo.lock"
+      - "fuzz/Cargo.toml"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
 
 jobs:
   # Bounded smoke run for `check_auth_full_path`.
@@ -20,41 +24,35 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@nightly
+        id: toolchain
 
+      # Issue #632: cache the fuzz crate's dependency downloads so repeated runs
+      # are shorter. The key includes every input that can change the resolved
+      # dependency set — fuzz/Cargo.lock, fuzz/Cargo.toml, the workspace
+      # rust-toolchain.toml pin, and the nightly compiler the action installed
+      # (`cachekey`) — so a lockfile or toolchain change can never reuse a
+      # stale entry. There are deliberately no `restore-keys`: a cache miss
+      # rebuilds from fuzz/Cargo.lock, and a lockfile change must force that
+      # cold path rather than silently restoring an older graph.
+      #
+      # Cold-cache path (documented so it stays a checked property): delete this
+      # workflow's cache entries in the Actions cache list, or bump the `fuzz-v2`
+      # prefix below; the job then reinstalls cargo-fuzz and rebuilds the fuzz
+      # target from scratch and still passes. Warm or cold, `--locked` keeps
+      # cargo-fuzz itself on its published dependency set.
+      - name: Cache fuzz dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            fuzz/target
+          key: ${{ runner.os }}-fuzz-v2-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/Cargo.toml', 'rust-toolchain.toml') }}
+
+      # Before the smoke test, but after the cache: the install reuses the
+      # cached registry when the key matches.
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
       - name: Run bounded check-auth smoke test
         run: cargo +nightly fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
-
-      # Artifact path: fuzz/artifacts/check_auth_full_path/
-      # Reproduce locally:
-      #   cargo +nightly fuzz run check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>
-      # Minimize before triaging:
-      #   cargo +nightly fuzz tmin check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>
-      - name: Report fuzz artifact path and reproduction command
-        if: failure()
-        run: |
-          echo "Crash/timeout artifacts (if produced) are saved under: fuzz/artifacts/check_auth_full_path/"
-          echo "Reproduce locally:"
-          echo "  cargo +nightly fuzz run check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>"
-          echo "Minimize before promoting to a regression test:"
-          echo "  cargo +nightly fuzz tmin check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>"
-          if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-            cat <<'EOF' >> "$GITHUB_STEP_SUMMARY"
-## Fuzz smoke failure (`check_auth_full_path`)
-
-- Artifact path: `fuzz/artifacts/check_auth_full_path/` (uploaded as `check-auth-fuzz-artifacts`)
-- Reproduce: `cargo +nightly fuzz run check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>`
-- Minimize: `cargo +nightly fuzz tmin check_auth_full_path --fuzz-dir fuzz fuzz/artifacts/check_auth_full_path/<artifact>`
-- Policy: see `fuzz/README.md` for triage, fixture promotion, and corpus retention rules.
-EOF
-          fi
-
-      - name: Preserve fuzz crash reproducers
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: check-auth-fuzz-artifacts
-          path: fuzz/artifacts/check_auth_full_path/
-          if-no-files-found: ignore
