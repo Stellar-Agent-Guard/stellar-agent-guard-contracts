@@ -1,49 +1,95 @@
-# SPEC §11 exit-criteria checklist
+# Release checklist
 
-Use this table top-to-bottom when reviewing a release (or an enforcement-changing PR).
-Copy it into the release PR description and fill in the evidence for that revision; the
-`Status` column stays `[ ]` until the evidence link exists. Phase-2+ surfaces (SDK,
-dashboard) keep their own equivalent tables.
+Maintainer procedure for cutting a contract release (`v*` tag) of
+`stellar-agent-guard-contracts`. It exists so that everything a release asserts —
+the crate version, the SPEC revision, the verification scope, and the published
+artifacts — moves together instead of drifting between PRs.
 
-Specification: [SPEC §11](../SPEC.md#11-testnet-proof-plan-scenarios-18-five-proven-three-planned).
+The workflow itself lives in [`.github/workflows/release.yml`](../.github/workflows/release.yml);
+this page is the human checklist around it. Release provenance is tracked by
+[issue #73](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/73).
 
-## 1. Automated gates (the `ci` job)
+## Before you start
 
-| Gate / check | Command | Evidence | Verified by | Status |
-|---|---|---|---|---|
-| Dependency policy | cargo-deny (`cargo deny check --all-features`) | CI `ci` run URL | CI | [ ] |
-| Formatting | `cargo fmt --check` | CI `ci` run URL | Contributor / CI | [ ] |
-| Fuzz crate formatting | `cargo fmt --manifest-path fuzz/Cargo.toml -- --check` | CI `ci` run URL | CI | [ ] |
-| Unwrap/expect guard | (no local command; see `ci.yml`) | CI `ci` run URL | CI | [ ] |
-| Clippy (all + pedantic deny) | `cargo clippy --all-targets --all-features -- -D warnings` | CI `ci` run URL | Contributor / CI | [ ] |
-| Unit + integration tests | `cargo test` | CI `ci` run URL; test count in README | Contributor / CI | [ ] |
-| Fixture reason vocabulary | `./scripts/check-fixture-vocab.sh` | CI `ci` run URL | CI | [ ] |
-| Public API documentation | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` | CI `ci` run URL | CI | [ ] |
-| Contract build | `cargo build --release --target wasm32v1-none` | Built `stellar_agent_guard_contracts.wasm` | CI | [ ] |
-| WASM size budget | `./scripts/check-wasm-size.sh` | CI `ci` job summary table | CI | [ ] |
-| WASM panic/unwrap strings | `bash scripts/check-wasm-panic-strings.sh` | CI `ci` run URL | CI | [ ] |
-| README claims | `scripts/verify-readme.sh` | CI `ci` run URL | CI | [ ] |
-| Documentation reachability | `scripts/verify-docs-reachability.sh` | CI `ci` run URL | CI | [ ] |
-| Enforcement-scope consistency | `scripts/check-enforcement-scope.sh` | CI `ci` run URL | CI | [ ] |
-| `agent-tx` format / clippy / tests / build | `cargo {fmt --check,clippy,test,build}` with `--manifest-path tools/agent-tx/Cargo.toml` | CI `ci` run URL | CI | [ ] |
-| MSRV | `msrv` job (reads `rust-version` from `Cargo.toml`) | CI `msrv` run URL | CI | [ ] |
-| Reproducible WASM | `./scripts/check-wasm-reproducible.sh` | CI `wasm-reproducible` run URL; matching SHA-256 | CI | [ ] |
-| PolicyConfig fuzz smoke | `cargo +nightly fuzz run policy_config_deserialization -- -max_total_time=60` | CI `ci` run URL | CI | [ ] |
+- [ ] The release's behavioral change is already merged to `main`; releases do not
+      carry unmerged work.
+- [ ] The required `ci` check is green on the commit you are about to tag, and the
+      `msrv` and `wasm-reproducible` jobs are green on it too.
+- [ ] No open PR is intended for this release and still in flight.
 
-## 2. Non-CI exit criteria (easy to forget)
+## 1. Version and SPEC revision
 
-| Gate / check | Command / action | Evidence | Verified by | Status |
-|---|---|---|---|---|
-| Testnet proofs committed | Scenarios 1–5 recorded (and 6–8 when executed) | `tests/fixtures/README.md`, `tests/fixtures/index.json` | Contributor | [ ] |
-| Fixture index in sync | `cargo test --test fixtures_index` | Passing test output | Contributor | [ ] |
-| README status updated | Manual review of the verification/status section | `README.md`, `tests/fixtures/README.md` | Contributor | [ ] |
-| SPEC ↔ README ↔ docs consistent | Manual review of the changed claims | `SPEC.md`, `README.md`, `docs/` | Maintainer | [ ] |
-| `main` protection satisfied | `ci` green, branch up to date, one approving review | PR checks page | Maintainer | [ ] |
-| Release artifact hash recorded | `sha256sum target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm` | `provenance.txt` written by the release workflow | Maintainer | [ ] |
+- [ ] Bump `version` in [`Cargo.toml`](../Cargo.toml). The release tag is
+      `v<crate version>` — [`scripts/verify-release-version.sh`](../scripts/verify-release-version.sh)
+      fails the release when the tag and `Cargo.toml` disagree.
+- [ ] **Update the SPEC revision** in [`SPEC.md`](../SPEC.md#specification-revisions):
+      - replace the header line's `rN — unreleased` with `rN — vX.Y.Z`, naming the
+        tag you are about to push;
+      - update that revision's row in the revision table so the `Contract release`
+        column names `vX.Y.Z` and the `Git revision` column names the commit being
+        tagged.
+- [ ] If the release contains normative changes made since the last revision, bump
+      the revision label (`rN` → `rN+1`) in the same PR that carries the change,
+      not at tag time. A release never introduces a revision that no merged PR
+      described.
+- [ ] Do not claim a revision is released before the tag exists. If the tag is
+      deleted or the release is abandoned, revert the SPEC line to `unreleased`.
 
-## 3. Evidence bar
+## 2. Verification scope
 
-A checked row needs a link, not a memory: a CI run URL, a committed fixture, or a
-transaction hash with its emitted event topics. The bar and the fallback rules for
-changes that cannot be demonstrated on testnet are in
-[SPEC §11.1](../SPEC.md#111-testnet-proof-criteria-and-fallback-rationale).
+- [ ] Update [`SECURITY.md` § Verified against](../SECURITY.md#verified-against)
+      for the protocol, `soroban-sdk`, and Rust toolchain the release was built
+      and verified on. If a protocol or SDK change has not been re-verified, mark
+      that section **STALE** here and in the release notes rather than leaving the
+      old version named as verified.
+- [ ] Confirm the fixture network fields in
+      [`tests/fixtures/index.json`](../tests/fixtures/index.json) match the
+      protocol and date the evidence was recorded on, and that
+      [`tests/fixtures/README.md`](../tests/fixtures/README.md) still narrates the
+      same run.
+- [ ] If fixtures were re-recorded, run the local fixture gate
+      (`cargo test`) and make sure scenarios/scenario count and the machine index
+      agree.
+- [ ] If live re-verification applies to this release, follow
+      [`docs/fixture-verification.md`](fixture-verification.md). A claim the script
+      reports as *indeterminate* or *not remotely verifiable* is not a release
+      blocker by itself, but it must not be described as verified in the release
+      notes.
+
+## 3. Documentation consistency
+
+- [ ] [`docs/README.md`](README.md)'s SPEC ↔ GitBook cross-reference map still
+      covers every SPEC section, including any section added in this release.
+- [ ] [`docs/SUMMARY.md`](SUMMARY.md) lists any page added under `docs/`
+      (`scripts/verify-docs-reachability.sh` enforces this in `ci`).
+- [ ] [`docs/audit-pack.md`](audit-pack.md) status rows reflect what this release
+      actually closed.
+- [ ] The reason-symbol vocabulary is unchanged, or any addition is documented in
+      SPEC §9.1 and [`docs/reason-glossary.md`](reason-glossary.md) as additive.
+
+## 4. Tag and publish
+
+- [ ] Run the local gate documented in [`CONTRIBUTING.md`](../CONTRIBUTING.md) on
+      the release commit.
+- [ ] Tag and push:
+
+  ```bash
+  git tag vX.Y.Z
+  git push origin vX.Y.Z
+  ```
+
+- [ ] The `gates` job re-runs format, clippy, and tests; a failed gate blocks
+      release creation.
+- [ ] Confirm the release publishes all four assets: the WASM, its `.sha256`,
+      `provenance.txt`, and `sbom.cdx.json`.
+- [ ] Confirm `provenance.txt` names the tag, the commit, and the pinned toolchain.
+
+## 5. After publishing
+
+- [ ] Confirm the GitBook site imported the release commit (Git Sync follows the
+      connected branch) and that `SPEC.md` renders with the released revision
+      line.
+- [ ] Note the SPEC revision in the release notes so an auditor reading an
+      artifact can match tag → revision without opening the repository.
+- [ ] If a coordination issue exists for release automation, record the release
+      there; this checklist is the manual procedure the automation must reproduce.

@@ -38,6 +38,17 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 # 4. Unit + integration tests
 cargo test
+#    Adding or removing tests? Update the "N tests" count in README.md (Quick
+#    Start and Testing & CI) in the same PR. scripts/verify-readme.sh sums the
+#    `test result: ok. N passed` lines and fails CI if the README disagrees.
+
+# 4b. The same suite under the release profile (issue #121). The shipped
+#     artifact is release-mode wasm, so CI runs `cargo test --release` as well:
+#     it compiles the test binaries with [profile.release] (opt-level = "z",
+#     LTO, panic = "abort", overflow-checks = true), which is where an
+#     overflow-only or panic-path regression would otherwise hide.
+#     ~2s on a warm target dir, ~2min the first time the release graph builds.
+cargo test --release
 
 # 5. Public API documentation, warnings denied
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
@@ -197,6 +208,9 @@ This removes all `target/` directories and `*.wasm` artifacts. The `.gitignore` 
    as stable `Error` reasons (SPEC §7), never accidental traps.
    CI scans the release WASM for panic/unwrap diagnostic strings as a backstop;
    a clean scan does not prove the absence of panic paths or replace code review.
+   The authorization path also has no external call surface today — see
+   [SPEC §10.4](SPEC.md#104-reentrancy--no-external-call-surface-in-__check_auth)
+   before adding any cross-contract call to `__check_auth` or its callees.
 2. **Every policy change must update SPEC.md and the tests together** — the
    decision table (SPEC §4/§6) and the enforcement-scope statement (SPEC §2)
    must stay word-for-word consistent with the code; that consistency is
@@ -444,7 +458,10 @@ layer and must not silently diverge.
    re-request review after pushing.
 3. Describe the *why* in the PR body: what was broken/wrong, what the fix does,
    and — for enforcement changes — how it was verified (tests, and testnet
-   evidence where applicable).
+   evidence where applicable). Use the
+   [`.github/pull_request_template.md`](.github/pull_request_template.md)
+   checklist when opening the PR; its *Why* section and enforcement-impact item
+   make this rule and the SPEC/test co-change rule reviewable at a glance.
 
 ## Required security review on the enforcement path
 
