@@ -1,15 +1,22 @@
-# Stellar Agent Guard — Technical Specification
+# stellar-agent-guard-contracts — Architecture Specification (Phase 1)
 
-## §1. Architecture & Core Design
+Status: **implemented against this spec; testnet proofs recorded in `tests/fixtures/README.md`.**
+Mechanism is settled: **Soroban native Custom Account Abstraction.** This document specifies the
+smart-wallet policy contract, every public signature with auth-placement reasoning, the policy
+model (per-transaction cap, genuinely rolling window cap, recipient + protocol/function
+allowlists, pause, dead-man switch), and the exact enforcement scope.
 
-Stellar Agent Guard is a Soroban smart contract framework providing fine-grained, policy-enforced delegation for autonomous agents on the Stellar network.
+Documentation mapping: this specification is the **normative** source of truth for contract behavior.
+For corresponding explanatory guides, tutorials, and concept walkthroughs on the GitBook documentation
+site, see the [SPEC ↔ GitBook Cross-Reference Map](docs/README.md#spec--gitbook-cross-reference-map).
 
-### §1.1 CAP-71 Delegation Note
-The architecture leverages Soroban custom account abstractions to enforce policy limits on every invoked transaction, avoiding reliance on off-chain relayers or trusted proxies.
+Sibling context: this project builds on the research and reasoning of `agent-spend-policy` (a
+related but distinct project). Mechanism conclusions are shared; code, policy math (rolling, not
+fixed-bucket), and the product split (contracts / SDK / dashboard) are this project's own.
 
 ---
 
-## §3. Storage Model & Fleet Operations
+## 1. Mechanism and non-custodial guarantee
 
 The guarded agent's Ed25519 public key is registered inside a smart-wallet contract that
 implements the Soroban `CustomAccountInterface`. From then on, the agent's **address is the
@@ -19,31 +26,79 @@ before the action can touch a target protocol. `__check_auth` is the single enfo
 The mechanism choice and the alternatives rejected are recorded in
 [ADR-0001](docs/adr/0001-custom-account-abstraction-over-wrapper-contract.md).
 
-### §3.2 Appendix: Shared Rolling Budget Fleet Architecture
-*Design exploration for issue #307: a pooled rolling budget shared across multiple guard accounts.*
+- **Non-custodial.** Funds live in the agent's own smart account (balances held at the contract
+  address by Stellar Asset Contracts). There is no third-party vault, no `top_up`, no deposit
+  step. The policy admin holds **no fund-moving authority of any kind**: admin functions change
+  policy and freeze state only. Only the registered agent key can move funds, and only within
+  the policy enforced in `__check_auth`.
+- **No per-protocol proxy wrapper contracts.** The account calls target protocols directly; the
+  policy contract is the account itself, not a wrapper in front of anything.
+- A contract account cannot perform classic Stellar operations (its address has no Ed25519 key
+  of its own), so every action of the account is a Soroban invocation and therefore passes
+  through `__check_auth`. There is no classic-op enforcement gap to configure.
 
-#### Motivation
-Operator fleets running multiple agent accounts currently require separate, independent window caps per contract. A pooled rolling budget allows multiple guard accounts to draw from a single shared ceiling (e.g. daily aggregate limit across a fleet of 10 payout agents).
+**Why non-custodial, concretely.** The guarantee is about reachability, not only about where
+the balance sits. The contract exposes no sweep, withdraw, or arbitrary-transfer admin
+entrypoint: no admin function moves value, and only the registered agent key can authorize a
+transfer, under the policy evaluated in `__check_auth`. Two consequences are part of the same
+statement and must be read with it:
 
-#### Design Options
+- **An admin-key attacker is a control attacker, even though no admin entrypoint moves
+  funds.** The admin can rewrite policy (§8), pause/resume, freeze/unfreeze, and re-bind the
+  agent key (§7). Those powers let a hostile admin install a permissive policy and rotate the
+  agent key to one it controls, so describing admin-key compromise as "cannot touch funds"
+  would understate it. Admin compromise is out of scope by design (§10); the mitigation is
+  custody of the admin key, not a contract check.
+- **The enforcement boundary is distinct from the custody boundary.** Custody is
+  non-custodial for every authorized call; *amount and recipient* enforcement is complete
+  only for SAC transfers. Arbitrary protocol calls are bound by contract/function
+  allowlisting and the account-level gates, not by per-call caps (§2).
 
-##### Option A: Centralized Ledger-State Pool Contract
-- **Mechanism**: A dedicated shared budget contract manages the global pool state, tracking the rolling window entries and current consumption. Each guard account queries and reserves quota from the shared contract prior to executing a transfer.
-- **Storage Cost**: Low per-guard contract; single persistent storage entry in the budget contract.
-- **TTL Behaviour**: Requires explicit TTL extensions on the central budget contract entry; if the budget entry expires, guarding accounts block safely.
-- **Failure Modes**: Single point of failure. If the central budget contract experiences high contention or TTL expiry, all dependent guard accounts halt transactions.
+What infrastructure can and cannot reach (SDK, RPC, third-party contracts) is summarized
+with the actor table in the README's
+[Why non-custodial, concretely](README.md#why-non-custodial-concretely) subsection; the
+exclusions are §10.
 
-##### Option B: Decentralized Quota-Delegation Receipts
-- **Mechanism**: An off-chain or periodic coordinator records signed allocation receipts, or guard accounts verify a shared Merkle commitment of pool consumption stored in a shared contract.
-- **Storage Cost**: Minimal on-chain state, relies on cryptographic proofs or signed state updates.
-- **TTL Behaviour**: Epoch-based TTL; receipts carry expiry timestamps.
-- **Failure Modes**: Relies on liveness of the distribution channel; stale proofs block spending.
+### 1.1 SDK and host surface this is built on (soroban-sdk 27)
 
-#### Interaction with Window Bound (`MAX_WINDOW_ENTRIES = 8192`)
-Pooled budgets either aggregate consumption counters directly (avoiding per-tx window entry bloat) or delegate window entry tracking to the central pool contract, ensuring individual accounts do not exceed storage limits.
+Verified against `soroban-sdk 27.0.6` source (`src/auth.rs`, `src/custom_account.rs`). The SDK
+version is pinned in `Cargo.toml`; the host is not a library dependency, so this section also
+records the host contract that the contract depends on:
 
-#### Revocation of a Single Account from a Pool
-An account can be revoked from a pool by updating its local policy reference from the shared budget contract address to a local or null policy, terminating its ability to draw from the pool without impacting sibling accounts.
+```rust
+pub trait CustomAccountInterface {
+    type Signature;
+    type Error: Into<Error>;
+    fn __check_auth(
+        env: Env,
+        signature_payload: Hash<32>,   // digest the presented signature must verify against
+        signatures: Self::Signature,
+        auth_contexts: Vec<Context>,   // every call this account must authorize, with args
+    ) -> Result<(), Self::Error>;
+}
+
+pub enum Context {
+    Contract(ContractContext),                     // a call: contract, fn_name, args
+    CreateContractHostFn(..),                      // account-authorized contract creation
+    CreateContractWithCtorHostFn(..),
+}
+pub struct ContractContext {
+    pub contract: Address,   // the contract being called (an SAC token, a protocol, ...)
+    pub fn_name: Symbol,
+    pub args: Vec<Val>,      // raw arguments of that call — the thing we inspect
+}
+```
+
+The host invokes `__check_auth` once per authorization the account must approve, supplying the
+contexts of the calls being authorized. `auth_contexts` is the flattened invocation tree for
+this account: a nested `require_auth` performed by an allowlisted protocol appears as its own
+context, in tree order — measured and pinned in §2.1 (issue #340). `type Signature = BytesN<64>` (single registered agent
+Ed25519 key; a `Vec` of keys / threshold signatures is a v2 item — see [Multi-Sig Threshold Models](docs/research/multi-sig-threshold-models.md)). Signature verification:
+`env.crypto().ed25519_verify(registered_pubkey, signature_payload (32B), presented_sig)`, then
+policy evaluation. CAP-71 delegation (`env.custom_account().get_delegated_signers()` /
+`delegate_auth`) is available but **out of v1 scope**.
+
+**Research note (v2):** Verifiable off-chain policy attestation is explored in [Policy Attestation](docs/research/policy-attestation.md) — admin signs `policy_hash()` output; agent verifies before bootstrap. Current conclusion: deferral (direct chain read is stronger for typical deployments).
 
 ---
 
@@ -734,6 +789,12 @@ gate can continue to deny authorization.
   account; a subsequently-heartbeating agent keeps it alive from there. Admin freeze and
   heartbeat-expiry are separate conditions; `unfreeze` clears the former, rule #3 keeps
   evaluating the latter.
+- **Policy install re-arms the clock (issue #311):** writing the *first* policy — including an
+  install after `revoke_policy` — stamps `LastHeartbeat = now`, so the admin's authorization
+  counts as a liveness attestation and the account gets a full grace period. A `set_policy`
+  that edits an already-installed policy preserves the clock (issue #289), and
+  `revoke_policy` removes the policy but leaves `LastHeartbeat` untouched; neither is an
+  implicit liveness attestation.
 - **Recorded decision (dual semantics kept, event enriched).** `unfreeze` performs two distinct
   jobs in one call — the admin brake release and the liveness attestation — and this is
   intentional: when the DMS grace had already elapsed, an operator unfreezing an admin-frozen
@@ -783,7 +844,45 @@ The guard enforces several account-level and per-context gates (§4). When an ac
 | **Window cap exceeded** (`WindowCapExceeded`, rule #7d) | **No** | **Only explicitly** — `set_policy` preserves the window across edits (issue #289); the admin-attested zeroing is `reset_window()` (§7) | **Yes** (rolling window entries expire naturally as time advances past `window_secs`) |
 | **Context classification rules** (unlisted asset/recipient, per-tx cap, protocol/function) | **No** | **Yes** (if policy configuration updates allowlists or caps) | No |
 
-| Gate / Check | Command | Evidence Link / Fixture | Verified By | Status |
+**Key asymmetry — dead-man switch vs. active window:**
+An operator who observes an account blocked after inactivity might expect `unfreeze` to restore operation in all cases. The two freeze mechanisms look symmetric from the outside and are not:
+- `unfreeze()` performs only two state transitions: it sets `AdminFrozen = false` and `LastHeartbeat = now`. It never mutates `PolicyConfig`.
+- When an account passes `active_until`, it is blocked at gate #5 (`OutsideActiveWindow`). Because gate #5 is an account-level check evaluated before per-context classification, it blocks **all** contexts — including the `heartbeat` self-call.
+- Calling `unfreeze()` does not advance `active_until`. The account remains blocked (`outside_active_window`), and even the agent's heartbeat cannot be executed.
+- Only an administrator calling `set_policy` with a renewed active window (`active_until >= now` or `active_until = 0`) can revive an account whose active window has expired.
+
+### 5.2 When two transaction-level gates fire at once (issue #426)
+
+§5 and §5.1 describe each gate's reversal path on its own. The **combinations are not derivable
+from either section**, and they are the case an operator actually meets: `HeartbeatExpired`
+(rule 2) and `OutsideActiveWindow` (rule 5) are independent conditions — an agent that went
+silent *and* an account whose declared activity window has closed are both true of the same
+account at the same instant — and `unfreeze` clears exactly one of them.
+
+**The order the engine reports reasons in.** Inside `decide()` (`src/engine.rs`), the §4 row 0
+`MAX_AUTH_CONTEXTS` bound is tested first and returns a single aggregate verdict before anything
+else is evaluated, so it never appears as one of the combinations below. Among the account-state
+gates, `state.admin_frozen` is checked first and returns for every context; the remaining three
+transaction-level gates are then tested in a single `if / else if / else if` chain —
+dead-man grace, then `paused`, then the active window — and the **first** gate that matches
+becomes the only reason returned, for every context in the transaction. So:
+
+- `admin_frozen` outranks everything else the engine evaluates;
+- `heartbeat_expired` outranks `paused` and `outside_active_window`;
+- `paused` outranks `outside_active_window`.
+
+This matches §4's row numbering for rules 2, 4 and 5. It says nothing about rule 3
+(`no_policy`): `decide()` reads the freeze flag before the policy load, so `admin_frozen`
+outranks a revoked policy, and [finding F-1](docs/scenario-matrix.md#f-1-rule-order-adminfrozen-precedes-no_policy-and-is-unpinned)
+tracks that the combination is still unasserted. It is out of scope here; on the
+`__check_auth` path a missing policy is rejected by the snapshot load (§4.0 step 3) before
+`decide()` runs at all.
+
+Because only one reason surfaces, the reason an operator sees is **not** a list of what is
+wrong with the account — it is the first of possibly several bindings. Reversal has to be read
+off the combination, not off the reason:
+
+| Gates true at once | Reason reported | `unfreeze` clears | `set_policy` clears | Trap when only one half is applied |
 |---|---|---|---|---|
 | dead-man + active window | `heartbeat_expired` | the dead-man leg only | both legs (renewed window **and** `LastHeartbeat = now`) — only via `revoke_policy` → `set_policy`, since a first install stamps `LastHeartbeat` and an edit does not (issue #289); `unfreeze` + an edit also covers both | `unfreeze` alone leaves the account blocked, now reporting `outside_active_window` |
 | admin freeze + dead-man | `admin_frozen` | both legs (`unfreeze` clears `AdminFrozen` **and** stamps `LastHeartbeat`) | neither (an edit preserves the clock; `revoke_policy` → `set_policy` re-arms it) | `set_policy` alone leaves it reporting `admin_frozen`; `unfreeze` is the call that ends this pair |
@@ -1171,9 +1270,11 @@ recorded in [ADR-0003](docs/adr/0003-ed25519-single-key-over-multisig-v1.md).
 ```rust
 // ── Lifecycle ─────────────────────────────────────────────────────────────
 pub fn initialize(env: Env, admin: Address, agent_pubkey: BytesN<32>)
-    // require_auth(admin). Exactly once (AlreadyInitialized otherwise). Stores
-    // Admin, AgentPubkey, and PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no
-    // policy yet -> account is default-deny until set_policy.
+    // require_auth(admin). Exactly once (AlreadyInitialized otherwise). Rejects
+    // the all-zero agent_pubkey with InvalidConfig (issue #310): no Ed25519
+    // signature can verify against it. Stores Admin, AgentPubkey, and
+    // PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no policy yet -> account is
+    // default-deny until set_policy.
 
 ### 7.1 Error code ↔ CheckResult variant ↔ reason symbol mapping
 
@@ -1261,8 +1362,10 @@ pub fn remove_recipient(env: Env, recipient: Address)
 pub fn revoke_policy(env: Env)
     // require_auth(Admin). Removes Policy and Window -> default-deny immediately.
 pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>)
-    // require_auth(Admin). Re-binds AgentPubkey. Admin never gains fund-moving
-    // power; it can only replace the key the account will authenticate. For the
+    // require_auth(Admin). Re-binds AgentPubkey. Rejects an all-zero new_pubkey
+    // with InvalidConfig and leaves the current key bound (issue #310). Admin
+    // never gains fund-moving power; it can only replace the key the account
+    // will authenticate. For the
     // operational recovery runbook (lost/compromised keys and DMS unfreeze
     // interaction), see docs/key-rotation.md.
 pub fn propose_admin_rotation(env: Env, new_admin: Address)
@@ -1704,6 +1807,11 @@ explicitly listed as **Accepted** with their operational consequences so reviewe
 entire validation surface at a glance (issue #353).
 
 ### Validation rules and accepted-but-inert configurations
+
+`PolicyConfig` validation above is not the only write-boundary check: `initialize` and
+`rotate_agent_key` reject an all-zero agent public key with `InvalidConfig` (issue #310), since
+no Ed25519 signature can verify against it. The key is opaque to the decision engine, so this
+check belongs at the lifecycle entry points rather than in `validate_config`.
 
 | Precondition | Behaviour (`set_policy` / `validate_policy`) | Code location | Covering test(s) |
 |---|---|---|---|
@@ -2334,3 +2442,84 @@ root, and still needs on-chain consumption state to prevent replay.
 **Out of scope here:** contract code, storage keys, error variants, events,
 ABI snapshots, and testnet proofs. The v2 build requires the full Phase-1 gate
 plus testnet evidence per §11.1.
+
+## Appendix B — Shared rolling budget across a fleet (research spike, issue #307)
+
+**Status:** Design exploration, **not implemented**. This appendix is
+non-normative for v1: no storage key, decision row, error variant, event, or
+`__check_auth` behavior described here exists on-chain.
+
+**Question.** Every guard account owns its own `WindowState`, so an operator
+running a fleet of N agents gets N independent budgets. Can several accounts
+draw from one rolling ceiling without weakening per-account isolation?
+
+**Constraint — the window bound.** `MAX_WINDOW_ENTRIES = 8192` (§3.1) bounds a
+single account's ledger. A pooled budget cannot simply copy every fleet
+account's entries into one ledger: the pooled ledger would hit the same bound
+after 8192 fleet-wide entries and merge forward, over-counting conservatively.
+Any design below must either aggregate counters (no per-transaction entries in
+the pool) or keep per-account ledgers and aggregate only their totals.
+
+### Option A — Shared budget contract (centralized ledger)
+
+A dedicated contract stores the pool id, ceiling, width, and one rolling ledger
+keyed by pool. A guard account consults it before admitting an SAC transfer.
+
+- **Storage cost:** one persistent pool entry plus the pool ledger, shared by
+  every member; the per-account `WindowState` remains for local caps. The pool
+  ledger is bounded by the same `MAX_WINDOW_ENTRIES` merge rule.
+- **TTL behaviour:** the pool entry must be extended explicitly (or by a
+  permissionless keeper). If it expires, member accounts block safely rather
+  than treating the pool as empty.
+- **Failure modes:** a single hot entry creates contention and a shared
+  liveness dependency: pool TTL expiry or a pool-contract bug halts every
+  member. It also requires a cross-contract call inside `__check_auth`, which
+  changes the measured gate cost (§4.1) and introduces reentrancy surface that
+  v1 deliberately avoids.
+
+### Option B — Per-account ledgers with an aggregated pool total
+
+Each account keeps its own `WindowState` (unchanged), and a shared pool entry
+tracks only the aggregate consumption, updated by the member account at the
+same time it writes its local ledger. Admission requires both the local and
+pool totals to fit.
+
+- **Storage cost:** two writes per admitted transfer (local entry + pool
+  total); no per-transaction pool entries, so the pool cannot grow with fleet
+  activity and `MAX_WINDOW_ENTRIES` applies only per account.
+- **TTL behaviour:** the pool total needs the same extension policy as any
+  persistent entry. Expiry means "pool unavailable" and therefore a block.
+- **Failure modes:** the aggregate must be updated atomically with the local
+  ledger inside one invocation, so a member cannot spend locally without
+  charging the pool. Different `window_secs` per member make the aggregate
+  window ill-defined; members of one pool must share a width, or the pool must
+  track the widest window (conservative over-count). No cross-contract call is
+  needed if the pool entry lives in each member account and is synchronized by
+  an admin-authorized settlement — but then it is eventually consistent, not
+  authoritative.
+
+### Option C — Off-chain coordinator + on-chain caps (rejected as v1 shape)
+
+An off-chain controller allocates signed quotas and each account enforces only
+its local share. This needs no new on-chain state but cannot guarantee a global
+ceiling: the chain cannot verify that two allocations were not both spent, so
+the pool is advisory. Rejected for the same reason as off-chain session grants
+(Appendix A): the enforcement boundary must stay on-chain.
+
+### Required semantics for a future implementation
+
+- **Pool empty:** a member's SAC transfer is blocked with the existing
+  `WindowCapExceeded` reason (no new error code) once the pooled total plus the
+  transfer would exceed the pool ceiling. `check()` pre-flight must report the
+  same reason.
+- **Per-account isolation:** the pool binds only the monetary ceiling. Every
+  account-level gate (`AdminFrozen`, DMS, `NoPolicy`, `paused`, active window)
+  and every per-call rule (asset/recipient allowlists, per-tx cap,
+  classification) remains local and is evaluated independently.
+- **Revoking one member:** remove the member from the pool's membership set (or
+  repoint its policy's pool id to `None`). Sibling accounts and the pooled total
+  are unaffected; settled spend stays counted. Revocation is lazy, like §5 and
+  §9.5, and never reverses an already-settled transfer.
+- **Migration:** adding a pool must not reset a member's existing local window
+  unless an admin explicitly calls `reset_window`; otherwise joining a pool
+  would silently hand out a fresh budget.

@@ -39,5 +39,6 @@
 * [Scenario Matrix](scenario-matrix.md)
 * [Reason Glossary](reason-glossary.md)
 * [Audit Pack](audit-pack.md)
+* [Release Checklist (SPEC §11)](release-checklist.md)
 * [Contributing](contributing.md)
 * [FAQ](faq.md)

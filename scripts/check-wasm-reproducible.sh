@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-TARGET="wasm32-unknown-unknown"
+TARGET="wasm32v1-none"
 ARTIFACT="stellar_agent_guard_contracts.wasm"
 WORK_DIR="${REPRO_WORK_DIR:-target/repro-check}"
 

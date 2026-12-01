@@ -1,11 +1,16 @@
-use soroban_sdk::auth::{Context, CustomAccountInterface};
-use soroban_sdk::{contract, contractimpl, Address, BytesN, Env, IntoVal, Symbol, Val, Vec};
+#![no_std]
+#![deny(missing_docs)]
 
-pub mod types;
-use types::{Error, PolicyConfig};
+//! stellar-agent-guard-contracts — a Soroban **custom account** that enforces
+//! agent spend policy inside `__check_auth`. See SPEC.md.
+//!
+//! The registered agent is an **Ed25519 keypair** whose public key is stored
+//! on the account. Every transaction that requires this account's
+//! authorization is routed by the host through `__check_auth`, which first
+//! verifies the Ed25519 signature presented over the transaction auth payload
+//! and then evaluates the policy (SPEC §4/§6/§7). No CAP-71 delegation in v1.
 
-#[contract]
-pub struct PolicyEngine;
+extern crate alloc;
 
 #[cfg(test)]
 extern crate std;
@@ -733,6 +738,17 @@ fn emit_policy_revoked(env: &Env, by: &Address) {
     }
     .publish(env);
 }
+/// Whether a 32-byte agent public key is the all-zero key.
+///
+/// No Ed25519 signature can ever verify against the zero public key, so
+/// accepting it in `initialize` or `rotate_agent_key` would permanently brick
+/// the account's authentication (issue #310). The value is opaque to every
+/// other part of the engine, making the write boundary the cheap place to
+/// reject it.
+fn is_zero_pubkey(pubkey: &BytesN<32>) -> bool {
+    pubkey.to_array().iter().all(|byte| *byte == 0)
+}
+
 /// First 4 bytes of the agent public key, published by `initialized` so setup
 /// is correlatable from telemetry alone (SPEC §9). This is a short prefix, not
 /// a security fingerprint: 32 bits collide by birthday around 77k keys, and the
@@ -876,7 +892,6 @@ mod policy_engine_type {
             window_remaining,
             outside_active_window,
         }
-        Ok(())
     }
 
     #[contractimpl]
@@ -887,6 +902,10 @@ mod policy_engine_type {
         /// Registers the policy `admin` and the agent's Ed25519 public key.
         /// One-time; the account is default-deny until a policy is installed.
         ///
+        /// Rejects an all-zero `agent_pubkey` with `InvalidConfig`: no Ed25519
+        /// signature can verify against the zero key, so accepting it would
+        /// permanently brick the account's authentication (issue #310).
+        ///
         /// Also records [`POLICY_FORMAT_VERSION`] in instance storage, so the
         /// deployed policy-model version is readable (`policy_version`) without
         /// consulting the policy, and a migration can assert the starting state.
@@ -894,6 +913,9 @@ mod policy_engine_type {
             let already: Option<bool> = env.storage().instance().get(&DataKey::Initialized);
             if already.unwrap_or(false) {
                 panic_with_error!(&env, Error::AlreadyInitialized);
+            }
+            if is_zero_pubkey(&agent_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
             }
             admin.require_auth();
             env.storage().instance().set(&DataKey::Admin, &admin);
@@ -1118,8 +1140,15 @@ mod policy_engine_type {
 
         /// Re-binds the agent's Ed25519 public key. Admin never gains fund-moving
         /// power; it can only replace the key the account will authenticate.
+        ///
+        /// Rejects all-zero `new_pubkey` with `InvalidConfig` for the same reason
+        /// `initialize` does (issue #310): the stored key would be unusable for
+        /// every future authorization.
         pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>) {
             let admin = Self::admin_or_panic(&env);
+            if is_zero_pubkey(&new_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
+            }
             // Post-initialize the key always exists; the fingerprint needs the old
             // key before the storage slot is overwritten.
             let old_pubkey: Option<BytesN<32>> =
@@ -1597,7 +1626,6 @@ mod policy_engine_type {
                 admissible,
             }
         }
-        Ok(())
     }
 
     /// Build the auth `Context` of a SAC `transfer` call for pre-flight checks.
@@ -1849,12 +1877,148 @@ pub mod testutils {
         })
     }
 
-    fn __check_auth(
-        _env: Env,
-        _signature_payload: soroban_sdk::crypto::Hash<32>,
-        _signatures: Self::Signature,
-        _auth_contexts: Vec<Context>,
-    ) -> Result<(), Self::Error> {
-        Ok(())
+    fn scval_is_address(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::{ScAddress, ScVal};
+
+        // `Address` only represents account and contract addresses. Other
+        // `ScAddress` variants still convert to host objects, but not to
+        // `AddressObject`, so a lazy `Vec::get` would abort on them.
+        matches!(
+            value,
+            ScVal::Address(ScAddress::Account(_) | ScAddress::Contract(_))
+        )
+    }
+
+    fn scval_is_bool(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::ScVal;
+
+        matches!(value, ScVal::Bool(_))
+    }
+
+    fn scval_is_i128(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::ScVal;
+
+        matches!(value, ScVal::I128(_))
+    }
+
+    /// `ProtocolRule::fns`'s two wire forms: `ScVal::Void` for `None`, a
+    /// symbol vector for `Some`.
+    fn scval_is_symbol_list_or_void(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::ScVal;
+
+        match value {
+            ScVal::Void => true,
+            ScVal::Vec(Some(items)) => items.iter().all(|item| matches!(item, ScVal::Symbol(_))),
+            _ => false,
+        }
+    }
+
+    /// A `Vec<Address>` wire form whose every element is an address.
+    ///
+    /// The SDK converts vector elements *lazily*: `PolicyConfig::try_from_val`
+    /// only checks that the field is a host vector, and each element is
+    /// converted on `Vec::get` — where a mismatch aborts the process via
+    /// `unwrap_optimized` on `ConversionError` rather than returning an error.
+    /// Pinning element types here is therefore what keeps
+    /// `validate_policy_config_scval`'s "without panicking" promise (a fuzz
+    /// input with e.g. a bool in `assets` reached `contains_addr` and killed
+    /// the libFuzzer process, whose abort-on-panic hook also defeats any
+    /// `catch_unwind` in the target).
+    fn scval_vec_is_addresses(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::ScVal;
+
+        let ScVal::Vec(Some(items)) = value else {
+            return false;
+        };
+        items.iter().all(scval_is_address)
+    }
+
+    fn policy_config_scval_has_safe_struct_shape(value: &soroban_sdk::xdr::ScVal) -> bool {
+        use soroban_sdk::xdr::ScVal;
+
+        const POLICY_FIELDS: &[&str] = &[
+            "per_tx_cap",
+            "window_secs",
+            "window_cap",
+            "assets",
+            "asset_caps",
+            "protocols",
+            "recipients",
+            "recipient_window_caps",
+            "blocked_recipients",
+            "allow_any_recipient",
+            "active_from",
+            "active_until",
+            "paused",
+            "dms_grace_secs",
+            "protocol_calls_per_window",
+        ];
+        // `Vec<Address>` fields carry no per-element check at conversion time,
+        // so their element types are pinned here (see `scval_vec_is_addresses`).
+        const ADDRESS_LIST_FIELDS: &[&str] = &["assets", "recipients", "blocked_recipients"];
+        if !has_exact_scval_fields(value, POLICY_FIELDS) {
+            return false;
+        }
+        if !ADDRESS_LIST_FIELDS
+            .iter()
+            .all(|field| scval_field(value, field).is_some_and(scval_vec_is_addresses))
+        {
+            return false;
+        }
+        // The nested entry structs are also converted lazily on `Vec::get`, so
+        // their exact field sets *and* field types are pinned here. The field
+        // sets must match `AssetCap`/`ProtocolRule`/`RecipientCap` exactly: a
+        // set that omits a real field (this check previously omitted `paused`)
+        // admits maps the struct conversion then fails to build, aborting on
+        // the same lazy `unwrap_optimized` path.
+        let Some(ScVal::Vec(Some(asset_caps))) = scval_field(value, "asset_caps") else {
+            return false;
+        };
+        if !asset_caps.iter().all(|cap| {
+            has_exact_scval_fields(cap, &["asset", "paused", "per_tx_cap"])
+                && scval_field(cap, "asset").is_some_and(scval_is_address)
+                && scval_field(cap, "paused").is_some_and(scval_is_bool)
+                && scval_field(cap, "per_tx_cap").is_some_and(scval_is_i128)
+        }) {
+            return false;
+        }
+        let Some(ScVal::Vec(Some(protocols))) = scval_field(value, "protocols") else {
+            return false;
+        };
+        if !protocols.iter().all(|rule| {
+            has_exact_scval_fields(rule, &["contract", "fns", "paused"])
+                && scval_field(rule, "contract").is_some_and(scval_is_address)
+                && scval_field(rule, "fns").is_some_and(scval_is_symbol_list_or_void)
+                && scval_field(rule, "paused").is_some_and(scval_is_bool)
+        }) {
+            return false;
+        }
+        let Some(ScVal::Vec(Some(recipient_caps))) = scval_field(value, "recipient_window_caps")
+        else {
+            return false;
+        };
+        recipient_caps.iter().all(|cap| {
+            has_exact_scval_fields(cap, &["recipient", "cap"])
+                && scval_field(cap, "recipient").is_some_and(scval_is_address)
+                && scval_field(cap, "cap").is_some_and(scval_is_i128)
+        })
+    }
+    /// Decode and validate a host-provided policy `ScVal` without panicking.
+    ///
+    /// Conversion failures use the same stable error as policy validation.
+    /// Call from a contract context so address self-entry checks match production.
+    ///
+    /// # Errors
+    /// Returns `Error::InvalidConfig` when `ScVal` conversion or policy validation fails.
+    pub fn validate_policy_config_scval(
+        env: &Env,
+        scval: &soroban_sdk::xdr::ScVal,
+    ) -> Result<(), Error> {
+        if !policy_config_scval_has_safe_struct_shape(scval) {
+            return Err(Error::InvalidConfig);
+        }
+        let value = Val::try_from_val(env, scval).map_err(|_| Error::InvalidConfig)?;
+        let config = PolicyConfig::try_from_val(env, &value).map_err(|_| Error::InvalidConfig)?;
+        super::validate_config(env, &config)
     }
 }
