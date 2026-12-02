@@ -1,27 +1,8 @@
-<p align="center">
-<img src="assets/logo.jpeg" alt="Stellar Agent Guard" width="700"/>
-</p>
-<p align="center">
-<a href="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/actions/workflows/ci.yml">
-<img src="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/actions/workflows/ci.yml/badge.svg" alt="CI"/>
-</a>
-<a href="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/actions/workflows/host-watch.yml">
-  <img src="https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/actions/workflows/host-watch.yml/badge.svg" alt="Futurenet host watch"/>
-</a>
-<a href="LICENSE-MIT">
-<img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"/>
-</a>
-<a href="https://www.rust-lang.org/">
-<img src="https://img.shields.io/badge/rust-1.91%2B-blue" alt="Rust 1.91+"/>
-</a>
-<a href="https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/">....
-<img src="https://img.shields.io/badge/docs-GitBook-blue" alt="Documentation"/>
-</a>
-</p>
+# Stellar Agent Guard Contracts
 
-# Stellar Agent Guard — Contracts
+Smart contract implementation for the Stellar Agent Guard protocol.
 
-📚 **[Documentation](https://soroban-cost-estimator.gitbook.io/stellar-agent-guard-contracts/)** • **[SPEC ↔ GitBook Cross-Reference](docs/README.md#spec--gitbook-cross-reference-map)**
+## `set_policy`
 
 **Non-custodial, account-level spending firewall for autonomous AI agents on Stellar.**
 

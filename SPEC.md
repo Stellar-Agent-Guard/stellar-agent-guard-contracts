@@ -1,4 +1,4 @@
-# stellar-agent-guard-contracts — Architecture Specification (Phase 1)
+# Stellar Agent Guard — Technical Specification
 
 Status: **implemented against this spec; testnet proofs recorded in `tests/fixtures/README.md`.**
 Specification revision: **r1 — unreleased** (see [Specification revisions](#specification-revisions)).
