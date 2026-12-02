@@ -63,14 +63,15 @@ in the [migration guide](docs/operations/migration-guide.md).)
 This is the mechanism the rest of the Soroban spend-guard ecosystem is converging on,
 not a niche choice:
 
-- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) ("the spending-policy
-  contract that was missing for x402 agents on Stellar") and
-  [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts)
-  (automated budgets / spending limits) enforce limits around specific apps and payment
-  rails, not at account-authorization time.
+- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) — "the spending-policy
+  contract that was missing for x402 agents on Stellar" — enforces limits around a specific
+  payment rail, not at account-authorization time. *(as of 2026-11-19)*
+- [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts) —
+  automated budgets / spending limits — likewise enforces limits around specific apps, not
+  at account-authorization time. *(as of 2026-11-19)*
 - [AgentGuard](https://github.com/Cowrie-Labs/agentguard) is a policy contract agents
   call into — a guard the agent must choose to route through, rather than the host
-  intercepting every authorization.
+  intercepting every authorization. *(as of 2026-11-19)*
 - [Watchdog](https://github.com/leticarolina/watchdog) holds funds in a vault contract
   the agent never directly owns — custodial by design, with a one-time deposit step.
   Its own README names the smart-account model as the unbuilt future direction:
@@ -78,6 +79,13 @@ not a niche choice:
   > custom Soroban account contract (`__check_auth`), so the wallet itself won't sign a
   > transaction unless Watchdog's rules pass, no deposit step required, funds never leave
   > the agent's own custody."
+  >
+  > — Watchdog README, quoted as of 2026-11-19.
+
+All links in this comparison were checked on 2026-11-19: every cited repository and this
+repo's GitBook site resolved (HTTP 200). Comparative statements reflect each project's
+public documentation as of that date, and are not endorsements; later changes to those
+projects are not tracked here.
 
 Stellar Agent Guard **is** that model, built and proven: `__check_auth` enforcement,
 non-custodial, no proxy wrappers, tested end-to-end on testnet.
@@ -157,10 +165,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 301 tests, isolated (no network)
+cargo test                                      # 304 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 301 passed; 0 failed
+#   summed across every test binary: 304 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -643,6 +651,21 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 Note the deployed account now reads `heartbeat_expired: true` — the 60s DMS grace lapsed
 after the Phase-1 fixture runs, exactly as the design specifies: a silent account freezes
 itself with zero transactions.
+
+### `window_consumption` (read)
+```rust
+pub fn window_consumption(env: Env) -> WindowConsumption
+```
+No auth. Returns the live rolling-window consumption — `{ total, entries }`
+— so an operator or dashboard can answer "how much of the allowance is left?" without a
+`check()` simulation ([issue #348](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/348)).
+The ledger is loaded and pruned at the current ledger timestamp, so `total` is the sum of
+non-expired global spend entries and `entries` counts those live entries (same-second spends
+coalesce, so it is an entry count, not a transaction count). With no policy
+installed the read returns `{"total":"0","entries":0}` — it never traps.
+Per-recipient override headroom stays recipient-targeted; use `check_detailed`
+for that. Like every persistent read, a submitted (non-simulated) call may extend TTLs and
+incur rent (SPEC §9.5).
 
 ### `check` — Preflight / simulate a transfer (read, permissionless)
 ```rust
@@ -1168,13 +1191,13 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-301 tests (unit + integration) cover the policy decision engine — including the regression
+304 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **301 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **304 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
