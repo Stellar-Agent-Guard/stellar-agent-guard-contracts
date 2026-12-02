@@ -773,6 +773,17 @@ fn emit_policy_no_recipient(env: &Env, by: &Address) {
     .publish(env);
 }
 
+/// Whether a 32-byte agent public key is the all-zero key.
+///
+/// No Ed25519 signature can ever verify against the zero public key, so
+/// accepting it in `initialize` or `rotate_agent_key` would permanently brick
+/// the account's authentication (issue #310). The value is opaque to every
+/// other part of the engine, making the write boundary the cheap place to
+/// reject it.
+fn is_zero_pubkey(pubkey: &BytesN<32>) -> bool {
+    pubkey.to_array().iter().all(|byte| *byte == 0)
+}
+
 /// First 4 bytes of the agent public key, published by `initialized` so setup
 /// is correlatable from telemetry alone (SPEC §9). This is a short prefix, not
 /// a security fingerprint: 32 bits collide by birthday around 77k keys, and the
