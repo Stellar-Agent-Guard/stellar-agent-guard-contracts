@@ -217,9 +217,14 @@ Notes on the exit policy:
 
 - [Deployment runbook](deployment-runbook.md) — the ordered deploy sequence.
 - [Incident playbook — DMS-frozen, admin key unavailable](incident-playbook-admin-key-lost.md).
+- [Upgrade compatibility matrix](../upgrade-compatibility.md) — the SDK, Rust, WASM, schema,
+  and storage versions to keep consistent when a migration also bumps a dependency.
 - [`docs/key-rotation.md`](../key-rotation.md) — rotating the agent key, including after a
   suspected leak.
 - [`examples/agent-loop.md`](../../examples/agent-loop.md) — the steady-state loop for the
   migrated agent.
 - [SPEC §1](../../SPEC.md#1-mechanism-and-non-custodial-guarantee) — the custody guarantee
   this guide transfers into.
+- [Release notes — security-impacting change categories](release-notes-sample.md) —
+  releases flagging policy, ABI, storage, or event changes may require re-verifying
+  migration steps before upgrading.
