@@ -1940,6 +1940,60 @@ fn lifecycle_initialize_once_then_status() {
     assert_eq!(st.now, 0);
 }
 
+/// Issue #310: `initialize` must reject the all-zero agent public key rather
+/// than bind an unusable key that no Ed25519 signature can ever satisfy.
+#[test]
+fn initialize_rejects_all_zero_agent_pubkey() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = env.register(MockAdmin, ());
+    let guard = env.register(PolicyEngine, ());
+    let client = PolicyEngineClient::new(&env, &guard);
+    let zero = BytesN::from_array(&env, &[0u8; 32]);
+
+    assert_eq!(
+        try_contract_error(client.try_initialize(&admin, &zero)),
+        GuardError::InvalidConfig,
+        "an all-zero agent key must fail initialize with InvalidConfig"
+    );
+    assert_eq!(
+        client.policy_version(),
+        0,
+        "a rejected initialize must not record the format version"
+    );
+
+    // A valid non-zero key is unaffected on a fresh account.
+    let valid_guard = env.register(PolicyEngine, ());
+    let valid_client = PolicyEngineClient::new(&env, &valid_guard);
+    valid_client.initialize(&admin, &BytesN::from_array(&env, &[9u8; 32]));
+    assert_eq!(valid_client.policy_version(), crate::POLICY_FORMAT_VERSION);
+}
+
+/// Issue #310: `rotate_agent_key` must reject the all-zero key and leave the
+/// previously bound, usable key in place.
+#[test]
+fn rotate_agent_key_rejects_all_zero_pubkey() {
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let old_pk = h.agent.verifying_key().to_bytes();
+    let zero = BytesN::from_array(&h.env, &[0u8; 32]);
+
+    assert_eq!(
+        try_contract_error(client.try_rotate_agent_key(&zero)),
+        GuardError::InvalidConfig,
+        "an all-zero agent key must fail rotate_agent_key with InvalidConfig"
+    );
+
+    let stored: Option<BytesN<32>> = h.env.as_contract(&h.guard, || {
+        h.env.storage().instance().get(&DataKey::AgentPubkey)
+    });
+    assert_eq!(
+        stored,
+        Some(BytesN::from_array(&h.env, &old_pk)),
+        "a rejected rotation must preserve the existing agent key"
+    );
+}
+
 /// Issue #339: a freshly initialized account reports the policy-model format
 /// version it was built against, and the constant itself is pinned so a bump
 /// is a deliberate, reviewed act rather than a silent release change.

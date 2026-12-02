@@ -185,7 +185,7 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `301` above is a claim CI checks, so it cannot rot silently here:
+The `303` above is a claim CI checks, so it cannot rot silently here:
 `scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
 they differ from the `N tests` number stated in this README. When you add or remove
 tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
@@ -244,7 +244,9 @@ dead-man-switch clock** ([issue #289](https://github.com/Stellar-Agent-Guard/ste
 pausing, tightening, or widening a policy does not hand the agent a fresh budget or a
 fresh grace period. Only a *first* install (no policy stored, including an install after
 `revoke_policy`) seeds an empty window and arms the dead-man-switch clock at install time
-(a fresh policy gets full grace). To zero the window explicitly, call
+(a fresh policy gets full grace): the admin's authorization is itself a liveness attestation.
+`revoke_policy` is the other side of that rule — it removes the policy but leaves
+`LastHeartbeat` untouched, so it is not a liveness attestation. To zero the window explicitly, call
 [`reset_window`](#reset_window) below. The `PolicyConfig` fields:
 
 > ⚠️ **Caps are not continuous across every policy change.** An ordinary edit keeps the

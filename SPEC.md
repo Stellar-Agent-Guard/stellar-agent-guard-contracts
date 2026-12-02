@@ -880,6 +880,12 @@ gate can continue to deny authorization.
   account; a subsequently-heartbeating agent keeps it alive from there. Admin freeze and
   heartbeat-expiry are separate conditions; `unfreeze` clears the former, rule #3 keeps
   evaluating the latter.
+- **Policy install re-arms the clock (issue #311):** writing the *first* policy — including an
+  install after `revoke_policy` — stamps `LastHeartbeat = now`, so the admin's authorization
+  counts as a liveness attestation and the account gets a full grace period. A `set_policy`
+  that edits an already-installed policy preserves the clock (issue #289), and
+  `revoke_policy` removes the policy but leaves `LastHeartbeat` untouched; neither is an
+  implicit liveness attestation.
 - **Recorded decision (dual semantics kept, event enriched).** `unfreeze` performs two distinct
   jobs in one call — the admin brake release and the liveness attestation — and this is
   intentional: when the DMS grace had already elapsed, an operator unfreezing an admin-frozen
@@ -1413,9 +1419,11 @@ and that rent-bearing effect is not a policy change. `A` = instance storage, `P`
 ```rust
 // ── Lifecycle ─────────────────────────────────────────────────────────────
 pub fn initialize(env: Env, admin: Address, agent_pubkey: BytesN<32>)
-    // require_auth(admin). Exactly once (AlreadyInitialized otherwise). Stores
-    // Admin, AgentPubkey, and PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no
-    // policy yet -> account is default-deny until set_policy.
+    // require_auth(admin). Exactly once (AlreadyInitialized otherwise). Rejects
+    // the all-zero agent_pubkey with InvalidConfig (issue #310): no Ed25519
+    // signature can verify against it. Stores Admin, AgentPubkey, and
+    // PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no policy yet -> account is
+    // default-deny until set_policy.
 
 ### 7.1 Error code ↔ CheckResult variant ↔ reason symbol mapping
 
@@ -1503,8 +1511,10 @@ pub fn remove_recipient(env: Env, recipient: Address)
 pub fn revoke_policy(env: Env)
     // require_auth(Admin). Removes Policy and Window -> default-deny immediately.
 pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>)
-    // require_auth(Admin). Re-binds AgentPubkey. Admin never gains fund-moving
-    // power; it can only replace the key the account will authenticate. For the
+    // require_auth(Admin). Re-binds AgentPubkey. Rejects an all-zero new_pubkey
+    // with InvalidConfig and leaves the current key bound (issue #310). Admin
+    // never gains fund-moving power; it can only replace the key the account
+    // will authenticate. For the
     // operational recovery runbook (lost/compromised keys and DMS unfreeze
     // interaction), see docs/key-rotation.md.
 pub fn propose_admin_rotation(env: Env, new_admin: Address)
@@ -1974,6 +1984,11 @@ explicitly listed as **Accepted** with their operational consequences so reviewe
 entire validation surface at a glance (issue #353).
 
 ### Validation rules and accepted-but-inert configurations
+
+`PolicyConfig` validation above is not the only write-boundary check: `initialize` and
+`rotate_agent_key` reject an all-zero agent public key with `InvalidConfig` (issue #310), since
+no Ed25519 signature can verify against it. The key is opaque to the decision engine, so this
+check belongs at the lifecycle entry points rather than in `validate_config`.
 
 | Precondition | Behaviour (`set_policy` / `validate_policy`) | Code location | Covering test(s) |
 |---|---|---|---|
@@ -2680,3 +2695,84 @@ root, and still needs on-chain consumption state to prevent replay.
 **Out of scope here:** contract code, storage keys, error variants, events,
 ABI snapshots, and testnet proofs. The v2 build requires the full Phase-1 gate
 plus testnet evidence per §11.1.
+
+## Appendix B — Shared rolling budget across a fleet (research spike, issue #307)
+
+**Status:** Design exploration, **not implemented**. This appendix is
+non-normative for v1: no storage key, decision row, error variant, event, or
+`__check_auth` behavior described here exists on-chain.
+
+**Question.** Every guard account owns its own `WindowState`, so an operator
+running a fleet of N agents gets N independent budgets. Can several accounts
+draw from one rolling ceiling without weakening per-account isolation?
+
+**Constraint — the window bound.** `MAX_WINDOW_ENTRIES = 8192` (§3.1) bounds a
+single account's ledger. A pooled budget cannot simply copy every fleet
+account's entries into one ledger: the pooled ledger would hit the same bound
+after 8192 fleet-wide entries and merge forward, over-counting conservatively.
+Any design below must either aggregate counters (no per-transaction entries in
+the pool) or keep per-account ledgers and aggregate only their totals.
+
+### Option A — Shared budget contract (centralized ledger)
+
+A dedicated contract stores the pool id, ceiling, width, and one rolling ledger
+keyed by pool. A guard account consults it before admitting an SAC transfer.
+
+- **Storage cost:** one persistent pool entry plus the pool ledger, shared by
+  every member; the per-account `WindowState` remains for local caps. The pool
+  ledger is bounded by the same `MAX_WINDOW_ENTRIES` merge rule.
+- **TTL behaviour:** the pool entry must be extended explicitly (or by a
+  permissionless keeper). If it expires, member accounts block safely rather
+  than treating the pool as empty.
+- **Failure modes:** a single hot entry creates contention and a shared
+  liveness dependency: pool TTL expiry or a pool-contract bug halts every
+  member. It also requires a cross-contract call inside `__check_auth`, which
+  changes the measured gate cost (§4.1) and introduces reentrancy surface that
+  v1 deliberately avoids.
+
+### Option B — Per-account ledgers with an aggregated pool total
+
+Each account keeps its own `WindowState` (unchanged), and a shared pool entry
+tracks only the aggregate consumption, updated by the member account at the
+same time it writes its local ledger. Admission requires both the local and
+pool totals to fit.
+
+- **Storage cost:** two writes per admitted transfer (local entry + pool
+  total); no per-transaction pool entries, so the pool cannot grow with fleet
+  activity and `MAX_WINDOW_ENTRIES` applies only per account.
+- **TTL behaviour:** the pool total needs the same extension policy as any
+  persistent entry. Expiry means "pool unavailable" and therefore a block.
+- **Failure modes:** the aggregate must be updated atomically with the local
+  ledger inside one invocation, so a member cannot spend locally without
+  charging the pool. Different `window_secs` per member make the aggregate
+  window ill-defined; members of one pool must share a width, or the pool must
+  track the widest window (conservative over-count). No cross-contract call is
+  needed if the pool entry lives in each member account and is synchronized by
+  an admin-authorized settlement — but then it is eventually consistent, not
+  authoritative.
+
+### Option C — Off-chain coordinator + on-chain caps (rejected as v1 shape)
+
+An off-chain controller allocates signed quotas and each account enforces only
+its local share. This needs no new on-chain state but cannot guarantee a global
+ceiling: the chain cannot verify that two allocations were not both spent, so
+the pool is advisory. Rejected for the same reason as off-chain session grants
+(Appendix A): the enforcement boundary must stay on-chain.
+
+### Required semantics for a future implementation
+
+- **Pool empty:** a member's SAC transfer is blocked with the existing
+  `WindowCapExceeded` reason (no new error code) once the pooled total plus the
+  transfer would exceed the pool ceiling. `check()` pre-flight must report the
+  same reason.
+- **Per-account isolation:** the pool binds only the monetary ceiling. Every
+  account-level gate (`AdminFrozen`, DMS, `NoPolicy`, `paused`, active window)
+  and every per-call rule (asset/recipient allowlists, per-tx cap,
+  classification) remains local and is evaluated independently.
+- **Revoking one member:** remove the member from the pool's membership set (or
+  repoint its policy's pool id to `None`). Sibling accounts and the pooled total
+  are unaffected; settled spend stays counted. Revocation is lazy, like §5 and
+  §9.5, and never reverses an already-settled transfer.
+- **Migration:** adding a pool must not reset a member's existing local window
+  unless an admin explicitly calls `reset_window`; otherwise joining a pool
+  would silently hand out a fresh budget.

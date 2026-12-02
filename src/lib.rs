@@ -773,6 +773,17 @@ fn emit_policy_no_recipient(env: &Env, by: &Address) {
     .publish(env);
 }
 
+/// Whether a 32-byte agent public key is the all-zero key.
+///
+/// No Ed25519 signature can ever verify against the zero public key, so
+/// accepting it in `initialize` or `rotate_agent_key` would permanently brick
+/// the account's authentication (issue #310). The value is opaque to every
+/// other part of the engine, making the write boundary the cheap place to
+/// reject it.
+fn is_zero_pubkey(pubkey: &BytesN<32>) -> bool {
+    pubkey.to_array().iter().all(|byte| *byte == 0)
+}
+
 /// First 4 bytes of the agent public key, published by `initialized` so setup
 /// is correlatable from telemetry alone (SPEC §9). This is a short prefix, not
 /// a security fingerprint: 32 bits collide by birthday around 77k keys, and the
@@ -926,6 +937,10 @@ mod policy_engine_type {
         /// Registers the policy `admin` and the agent's Ed25519 public key.
         /// One-time; the account is default-deny until a policy is installed.
         ///
+        /// Rejects an all-zero `agent_pubkey` with `InvalidConfig`: no Ed25519
+        /// signature can verify against the zero key, so accepting it would
+        /// permanently brick the account's authentication (issue #310).
+        ///
         /// Also records [`POLICY_FORMAT_VERSION`] in instance storage, so the
         /// deployed policy-model version is readable (`policy_version`) without
         /// consulting the policy, and a migration can assert the starting state.
@@ -933,6 +948,9 @@ mod policy_engine_type {
             let already: Option<bool> = env.storage().instance().get(&DataKey::Initialized);
             if already.unwrap_or(false) {
                 panic_with_error!(&env, Error::AlreadyInitialized);
+            }
+            if is_zero_pubkey(&agent_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
             }
             admin.require_auth();
             env.storage().instance().set(&DataKey::Admin, &admin);
@@ -1166,8 +1184,15 @@ mod policy_engine_type {
 
         /// Re-binds the agent's Ed25519 public key. Admin never gains fund-moving
         /// power; it can only replace the key the account will authenticate.
+        ///
+        /// Rejects all-zero `new_pubkey` with `InvalidConfig` for the same reason
+        /// `initialize` does (issue #310): the stored key would be unusable for
+        /// every future authorization.
         pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>) {
             let admin = Self::admin_or_panic(&env);
+            if is_zero_pubkey(&new_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
+            }
             // Post-initialize the key always exists; the fingerprint needs the old
             // key before the storage slot is overwritten.
             let old_pubkey: Option<BytesN<32>> =
