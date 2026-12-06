@@ -165,10 +165,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 304 tests, isolated (no network)
+cargo test                                      # 305 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 304 passed; 0 failed
+#   summed across every test binary: 305 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -1191,13 +1191,13 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-304 tests (unit + integration) cover the policy decision engine — including the regression
+305 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **304 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **305 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
