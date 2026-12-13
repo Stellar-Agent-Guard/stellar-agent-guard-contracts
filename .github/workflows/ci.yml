@@ -84,13 +84,35 @@ jobs:
       - name: Unit + integration tests
         run: cargo test
 
+      # Issue #121: the shipped artifact is release-mode wasm, and release
+      # codegen is not debug codegen — optimizations change panic paths and
+      # release builds do not check arithmetic overflow by default. This step
+      # compiles the test binaries with [profile.release] (which keeps
+      # `overflow-checks = true`), so a release-only regression fails the
+      # required `ci` status check instead of slipping through to the wasm.
+      - name: Unit + integration tests (release profile)
+        run: cargo test --release
+
       # Issue #128: enforcement-evidence fixtures may only reference reason
-      # symbols that exist in the current Error::reason() vocabulary, or in the
-      # recorded vocabulary for the historical contract_version they document.
+      # symbols that exist in the contract vocabulary that applies to that fixture
+      # (issue #128).
       # Runs after tests so a vocabulary failure is reported separately from a
       # contract-test failure.
       - name: Fixture reason vocabulary
+        id: fixture-vocabulary
         run: ./scripts/check-fixture-vocab.sh
+
+      # Issue #631: the failing check itself prints a remediation hint (tested in
+      # tests/fixture_vocabulary.rs), and this annotation surfaces it in the
+      # Actions UI. It is keyed to this step's outcome on purpose: a hint that
+      # fires on *any* earlier failure (format, clippy, a test) would point
+      # contributors at the wrong maintenance instructions. The fixture-index and
+      # policy/schema parity hints live in tests/fixtures_index.rs and
+      # tests/policy_schema.rs, where those checks fail.
+      - name: Fixture reason vocabulary — remediation hint on failure
+        if: steps.fixture-vocabulary.outcome == 'failure'
+        run: |
+          echo "::error::Fixture reason vocabulary drift. Remediation: keep tests/fixtures/index.json and tests/fixtures/README.md describing the same Phase-1 run (same transaction hashes and event topics); record historical vocabulary in tests/fixtures/reason-vocabulary.json when contract_version is historical; add a new reason symbol to src/types.rs and its SPEC/docs rows. See CONTRIBUTING.md rule 6 (testnet proof plan) and SPEC §11."
 
       - name: Public API documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps

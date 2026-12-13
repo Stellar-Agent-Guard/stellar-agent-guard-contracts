@@ -63,14 +63,15 @@ in the [migration guide](docs/operations/migration-guide.md).)
 This is the mechanism the rest of the Soroban spend-guard ecosystem is converging on,
 not a niche choice:
 
-- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) ("the spending-policy
-  contract that was missing for x402 agents on Stellar") and
-  [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts)
-  (automated budgets / spending limits) enforce limits around specific apps and payment
-  rails, not at account-authorization time.
+- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) — "the spending-policy
+  contract that was missing for x402 agents on Stellar" — enforces limits around a specific
+  payment rail, not at account-authorization time. *(as of 2026-11-19)*
+- [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts) —
+  automated budgets / spending limits — likewise enforces limits around specific apps, not
+  at account-authorization time. *(as of 2026-11-19)*
 - [AgentGuard](https://github.com/Cowrie-Labs/agentguard) is a policy contract agents
   call into — a guard the agent must choose to route through, rather than the host
-  intercepting every authorization.
+  intercepting every authorization. *(as of 2026-11-19)*
 - [Watchdog](https://github.com/leticarolina/watchdog) holds funds in a vault contract
   the agent never directly owns — custodial by design, with a one-time deposit step.
   Its own README names the smart-account model as the unbuilt future direction:
@@ -78,6 +79,13 @@ not a niche choice:
   > custom Soroban account contract (`__check_auth`), so the wallet itself won't sign a
   > transaction unless Watchdog's rules pass, no deposit step required, funds never leave
   > the agent's own custody."
+  >
+  > — Watchdog README, quoted as of 2026-11-19.
+
+All links in this comparison were checked on 2026-11-19: every cited repository and this
+repo's GitBook site resolved (HTTP 200). Comparative statements reflect each project's
+public documentation as of that date, and are not endorsements; later changes to those
+projects are not tracked here.
 
 Stellar Agent Guard **is** that model, built and proven: `__check_auth` enforcement,
 non-custodial, no proxy wrappers, tested end-to-end on testnet.
@@ -136,6 +144,8 @@ process.
 
 Full recipient/amount enforcement — spend caps, allowlists, per-transaction limits — is native and automatic for SAC token transfers (`transfer`/`transfer_from`), since these are the calls whose arguments the Soroban auth context exposes for inspection. For other Soroban contract calls made by the guarded account (arbitrary DEX/lending/protocol calls), the policy engine still enforces account-level gates — admin freeze, dead-man switch, pause, and the active window (`active_from` / `active_until`) — but per-call amount/recipient limits and rolling-window spend accounting are not applied to non-SAC calls; extending fine-grained enforcement to arbitrary calls is tracked as a v2 item, not implied as already covered. Full statement: [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing) (canonical; this paragraph is kept word-for-word identical by `scripts/check-enforcement-scope.sh`). Elaborated with tables in [docs/enforcement-scope.md](docs/enforcement-scope.md).
 
+A SAC context is only classified as a transfer when the guarded account is the `from` party; `transfer_from` additionally requires the guarded account to be the `spender`. A context naming another party (even with the guard as `to`) is denied as `UnknownContract` and is never scored against the window. Party binding is specified in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
+
 **Maximum exposure.** For a policy with `per_tx_cap = P`, `window_cap = W`, and
 `window_secs = S`: both disabled → balance-limited; per-tx only → `P` per call,
 unbounded over time; window only → `W` per call and `W` per rolling `S` seconds;
@@ -152,8 +162,13 @@ that keeps heartbeating. Full derivation and caveats:
 # Build the contract and run the test suite
 git clone https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts.git
 cd stellar-agent-guard-contracts
-cargo build --release --target wasm32v1-none   # → target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 289 tests, isolated (no network)
+cargo build --release --target wasm32v1-none
+# → Finished `release` profile [optimized] target(s) in …
+#   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
+cargo test                                      # 304 tests, isolated (no network)
+# → one `test result:` line per test binary, each of the form
+#   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+#   summed across every test binary: 304 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -163,6 +178,19 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
   --network testnet --source-account guard_admin --send=no -- status
 # → {"admin_frozen":false,"has_policy":true,"heartbeat_expired":true,"last_heartbeat":1788855212,"now":1788863857}
 ```
+
+A read returning those fields proves the deployment is live and readable; an empty
+or erroring response is a failure, not a quiet no-op. For the write path, a
+successful [`set_policy`](#set-policy) is expected to emit
+`Event: EventPolicySet (event_policy_set)` — that section has the full command and
+its expected output.
+
+The `301` above is a claim CI checks, so it cannot rot silently here:
+`scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
+they differ from the `N tests` number stated in this README. When you add or remove
+tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
+— the check reads every `N tests` claim in the file, so a second, stale number
+anywhere fails it too.
 
 ## Public functions
 
@@ -623,6 +651,21 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 Note the deployed account now reads `heartbeat_expired: true` — the 60s DMS grace lapsed
 after the Phase-1 fixture runs, exactly as the design specifies: a silent account freezes
 itself with zero transactions.
+
+### `window_consumption` (read)
+```rust
+pub fn window_consumption(env: Env) -> WindowConsumption
+```
+No auth. Returns the live rolling-window consumption — `{ total, entries }`
+— so an operator or dashboard can answer "how much of the allowance is left?" without a
+`check()` simulation ([issue #348](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/348)).
+The ledger is loaded and pruned at the current ledger timestamp, so `total` is the sum of
+non-expired global spend entries and `entries` counts those live entries (same-second spends
+coalesce, so it is an entry count, not a transaction count). With no policy
+installed the read returns `{"total":"0","entries":0}` — it never traps.
+Per-recipient override headroom stays recipient-targeted; use `check_detailed`
+for that. Like every persistent read, a submitted (non-simulated) call may extend TTLs and
+incur rent (SPEC §9.5).
 
 ### `check` — Preflight / simulate a transfer (read, permissionless)
 ```rust
@@ -1148,11 +1191,16 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-289 tests (unit + integration) cover the policy decision engine — including the regression
+304 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
-scenario matrix (SPEC §11). Verified green this session: `281 passed; 0 failed`.
+scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
+(`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo test`): **304 passed; 0 failed**, summed across every test binary. That total
+is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
+fails if the number above drifts from reality, so adding tests means updating the
+quick-start comment and this paragraph in the same PR.
 
 These are the commands CI runs, in the order the `ci` job runs them — the same
 block a contributor can copy (see also
@@ -1162,6 +1210,7 @@ block a contributor can copy (see also
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings   # -D warnings makes the Cargo.toml lint groups a gate
 cargo test
+cargo test --release                                         # same suite under [profile.release] (issue #121)
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
 scripts/verify-readme.sh
@@ -1173,11 +1222,23 @@ cargo test --manifest-path tools/agent-tx/Cargo.toml
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 ```
 
+The suite runs twice on purpose: `cargo test` in the dev profile and
+`cargo test --release` in the release profile. The contract ships as
+`--release` wasm, and release codegen is not debug codegen — optimizations change
+panic paths, and release builds do not check arithmetic overflow by default.
+This crate keeps `overflow-checks = true` in `[profile.release]` and
+`cargo test --release` compiles the test binaries with those exact settings
+(`opt-level = "z"`, LTO, `panic = "abort"`, `overflow-checks = true`), so the
+behaviour that is tested and the behaviour that is shipped are the same. The
+second run costs about 2 seconds on a warm `target` cache; a cold cache adds
+roughly two minutes of dependency compilation once (issue #121).
+
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
-format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests →
-public-API docs (`-D warnings`) → contract wasm build → README claim audit → docs link
-check → `agent-tx` format, clippy, tests, and build. The unwrap/expect guard is a grep
-over the enforcement sources and has no separate local command.
+format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
+(dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
+README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
+The unwrap/expect guard is a grep over the enforcement sources and has no separate
+local command.
 
 A second job, `msrv`, reads `rust-version` from `Cargo.toml`
 (currently `1.91.0`), installs that release with the `wasm32v1-none` target, and runs

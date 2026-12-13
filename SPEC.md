@@ -256,6 +256,48 @@ or holds a balance of its own, is not. Only allowlist protocols whose function b
 would trust with the account's authorization; when in doubt, narrow `fns` to the exact
 functions the agent needs.
 
+### 2.3 Per-call scoping of a protocol entry (issue #344)
+
+**The question.** Following §2.1: if an allowlisted protocol re-authorizes the account for a
+different sub-call, can a protocol rule be scoped to "only calls made by this contract in this
+function", shrinking the §2 gap that a protocol entry is necessarily whole-contract?
+
+**The answer (recorded finding): the sub-call is visible and enforced, but it cannot be
+attributed to the protocol that requested it — so per-call scoping of a protocol entry is not
+implementable from `auth_contexts`.** `ContractContext` carries the called contract, function
+name, and args, but no parent or path identity. `__check_auth` receives the flattened invocation
+tree in order, not parent pointers, and the client controls the transaction's declared
+invocation tree: the same nested call can be submitted as a root or under a different parent.
+Order is a hint, not an authorization fact, so a rule that matched on "the previous context"
+could be reordered past. The guard can therefore scope a rule to the *sub-call itself*
+(contract/function, whose SAC-transfer args are fully enforced), but cannot express "this
+sub-call was requested by that protocol".
+
+**What a decision shape would require.** Not a policy-schema change but a host change: the
+authorization context (or the `__check_auth` call) would have to expose a non-spoofable parent
+invocation / path index (e.g. `parent: Option<u32>` or a `sub_invocation_path`). Only then could
+`ProtocolRule` gain e.g. `scope: ProtocolScope { Any, CalledBy { parent: Address, fns: ... } }`
+and the engine match the nested context against its parent entry. That is a Soroban/CAP-level
+capability, not something this contract can add by parsing `args`; v1 does not attempt it.
+
+**What adding it later would break.** A `scope` field on `ProtocolRule` is a `PolicyConfig`
+wire-format change, so `POLICY_FORMAT_VERSION` (§7.4) must bump and SDKs must refuse to build a
+policy for a version they do not know. The SDK reason vocabulary and the frozen §7.1 error
+table need a new *appended* code/reason (e.g. `ProtocolScopeViolation`) — appended, never
+inserted. `auth_checked` events would need the parent context (e.g. `parent_index`) as an
+additive data field, which every decoder must tolerate. Default-deny classification
+(§6.3/§6.4) would need a rule for a nested context whose claimed parent is not itself
+allowlisted, and §8 validation would need a rule that `CalledBy` names a protocol entry in the
+same policy.
+
+**Residual trust assumption (the wording the README's enforcement-scope section uses).** A
+protocol allowlist entry is whole-contract: an allowlisted protocol may request any nested
+authorization from the account. The guard still sees and evaluates every nested authorization
+independently — a nested SAC transfer is fully amount/recipient/window enforced — so a protocol
+can never obtain an authorization the agent could not have issued directly. It cannot, however,
+receive a narrower grant than the whole contract, and an operator should allowlist a protocol
+only if they trust its reachable call surface, not just the function they intend to use.
+
 ---
 
 ## 3. Storage model
@@ -1149,7 +1191,18 @@ no funds, which is why it is safe to admit inside the policy engine at all.
 calls whose semantics and arguments are known:
 
 - `transfer` args: `(from, to, amount)` — the account is `from`; recipient = args[1], amount = args[2].
-- `transfer_from` args: `(from, spender, to, amount)` — the account is `from`; recipient = args[2], amount = args[3].
+- `transfer_from` args: `(from, spender, to, amount)` — the account is `from` and the spender;
+  recipient = args[2], amount = args[3].
+
+**Party binding (issue #10).** Classification is not based on contract and function name alone.
+After exact-arity validation, `args[0]` must decode to an `Address` equal to
+`env.current_contract_address()`; for `transfer_from`, `args[1]` must also decode to that same
+address. A context naming another `from` — including one where the guarded account appears only as
+`to` — or another spender is not a transfer this account is making, so it is classified as
+`Unknown` and denied with the existing stable `UnknownContract` reason. This is a deliberate
+deny-vs-`Unknown` choice: it adds no reason code, event topic, or decision-table row, while keeping
+default-deny. Malformed or non-address party fields take the same `Unknown` path, and no recipient
+or amount from such a context is ever scored against the window.
 
 **Asset identity is load-bearing for the per-tx cap.** The classified asset is what resolves the
 effective per-tx cap in rule 3 below (a matching `asset_caps` entry, otherwise the global
@@ -1506,6 +1559,9 @@ pub fn status(env: Env) -> Status                     // operational snapshot (s
                                                       // paused / window_remaining / outside_active_window
                                                       // / admin_frozen / heartbeat_expired / revision
 pub fn status_at(env: Env, as_of: u64) -> Status      // same snapshot projected at a supplied unix timestamp
+pub fn window_consumption(env: Env) -> WindowConsumption
+                                                      // live rolling-window total, entry count,
+                                                      // and oldest-entry expiry (issue #348)
 pub fn dms_health(env: Env) -> DmsHealth                  // ok, warn (>=80%), or expired
 pub fn validate_policy(env: Env, config: PolicyConfig) -> ValidationOutcome
     // Dry-run §8 validation over the *candidate* `config` (issue #35):
@@ -1639,6 +1695,12 @@ pub struct Status { pub admin_frozen: bool, pub heartbeat_expired: bool,
 // change the existing `status()` signature or mutate spend accounting.
 
 #[contracttype]
+pub struct WindowConsumption {
+    pub total: i128,                      // live (pruned) global rolling total
+    pub entries: u32,                     // number of live global spend entries
+}
+
+#[contracttype]
 pub enum DmsHealthStatus { Ok, Warn, Expired }
 
 #[contracttype]
@@ -1701,6 +1763,17 @@ pub enum Error {            // values stable; see tests/fixtures
     TooManyAuthContexts = 33,
 }
 ```
+
+`window_consumption()` (issue #348) exposes the live rolling window without a
+`check()` simulation: the ledger is loaded and lazily pruned at the current
+ledger timestamp, so `total` is the sum of non-expired global spend entries and
+`entries` counts those live entries (same-second spends coalesce, so it is an
+entry count, not a transaction count). The read is auth-free and event-free
+like the rest of this block, returns the defined empty value
+`{ total: 0, entries: 0 }` when no policy is installed, and does not change
+spend accounting. Per-recipient override headroom and
+protocol-call counters are not projected; use `check_detailed` for
+recipient-targeted headroom.
 
 `check_detailed` loads and prunes only an in-memory copy of the rolling ledger;
 it does not change spend accounting. A submitted invocation may refresh persistent
@@ -2419,6 +2492,50 @@ the account, no state — and a *bounded* one — it cannot escalate into a spen
 or a locked budget. Its cost is measured in operator attention, and its remedy is one
 `rotate_agent_key`.
 
+### 10.4 Reentrancy — no external call surface in `__check_auth`
+
+Verified against `PolicyEngine::__check_auth` and every function it calls in
+`src/lib.rs`, `src/engine.rs`, and `src/window.rs`. The complete host-facing call
+set is:
+
+- **Storage reads:** `env.storage().instance().get(DataKey::AgentPubkey)`;
+  `env.storage().persistent().get` for `DataKey::Policy`, `DataKey::AdminFrozen`,
+  `DataKey::LastHeartbeat`, and `DataKey::Window` (all four through
+  `AuthSnapshot::load`), plus `DataKey::PolicyRevision` through
+  `emit_auth`/`current_revision`. Every *present* persistent read is followed by
+  `env.storage().max_ttl()` and `env.storage().persistent().extend_ttl(...)`
+  per §9.5.
+- **Storage writes:** on an all-allowed authorization whose ledger changed,
+  `env.storage().persistent().set(DataKey::Window, ...)` followed by the same
+  `max_ttl()`/`extend_ttl(...)` refresh. No other key is written by
+  `__check_auth`.
+- **Host crypto:** `env.crypto().ed25519_verify(agent_pubkey, signature_payload,
+  signature)`.
+- **Host introspection:** `env.ledger().timestamp()` and
+  `env.current_contract_address()`.
+- **Events:** `EventAuthChecked` once per auth context (topics `result` and
+  `reason`; data carries `context_index` and `PolicyRevision`) and
+  `EventWindowMerged` for admitted ledger coalescence, published through
+  `env.events().publish`.
+- **Errors and pure work:** contract `Err(Error)` on policy denial and
+  deliberate `panic_with_error!(..., Error)` on invariant failure. `decide`,
+  `parse_call`, and the ledger projections do host value conversions and
+  in-memory `Vec`/`Map` work only; they make no storage or cross-contract calls.
+
+There is no `require_auth`, `invoke_contract`, `try_invoke_contract`, contract
+creation, token call, or cross-contract call anywhere on this path. Every listed
+operation is local storage, host crypto/time/self introspection, event
+publication, or computation on values the host already supplied. None transfers
+control to another contract, so none can re-enter the guard while its decision
+is in flight.
+
+**Future-change rule:** do not add an external contract call — directly or
+through a helper, parser, hook, event adapter, or policy adapter — to
+`__check_auth` or anything it calls without a written argument in this section
+that re-establishes the no-reentrancy invariant, or documents the new mitigation
+and the risk accepted. A call to another contract is not a harmless host detail;
+it changes this threat model.
+
 ---
 
 ## 11. Testnet proof plan (scenarios 1–8: five proven, three planned)
@@ -2431,7 +2548,11 @@ Scenarios 1–5 were executed against a real testnet deployment; evidence
 2. **Per-tx cap violation** — transfer above `per_tx_cap` is blocked on-chain.
 3. **Rolling-window cap violation** — cumulative spend across separate transactions inside one
    `window_secs` span exceeds `window_cap`; the later one is blocked (then a window rollover
-   restores spending, proving it is rolling).
+   restores spending, proving it is rolling). The rollover half is automated, without the
+   60-second wall-clock wait the testnet run used, by
+   `spec_11_scenario_3_window_rollover_restores_spending` in
+   [`src/integration_tests.rs`](src/integration_tests.rs), which also pins the exact-boundary
+   membership rule of §3.1.
 4. **Allowlist violation** — transfer to a recipient outside the allowlist is blocked.
 5. **Dead-man switch trigger + reversal** — heartbeat stops past `dms_grace_secs`; a subsequent
    spend is blocked with `HeartbeatExpired`; admin `unfreeze` + fresh heartbeat restores it.
