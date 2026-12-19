@@ -493,3 +493,97 @@ mod vec_order_note {
         );
     }
 }
+
+// ── 4. Canonical-serialization vectors shared with `agent-tx policy-hash` ──
+
+/// The policy in `tests/fixtures/policy-hash-full.json`, built field by field
+/// so the contract-side value does not depend on the JSON parser under test.
+fn vector_policy(env: &Env) -> PolicyConfig {
+    PolicyConfig {
+        per_tx_cap: 100,
+        window_secs: 60,
+        window_cap: 1000,
+        assets: vec![env, addr(env, ASSET_STRKEY)],
+        protocols: vec![
+            env,
+            stellar_agent_guard_contracts::ProtocolRule {
+                contract: addr(env, PROTO_STRKEY),
+                fns: Some(vec![env, soroban_sdk::Symbol::new(env, "swap")]),
+                paused: false,
+            },
+            stellar_agent_guard_contracts::ProtocolRule {
+                contract: addr(
+                    env,
+                    "CCYIRHS5OIVHEBKM27BDOPS6N3XKJSBQW2JAAV2F47GJH4C7ESLYGKVM",
+                ),
+                fns: None,
+                paused: true,
+            },
+        ],
+        recipients: vec![env, addr(env, RECV_STRKEY), addr(env, THIRD_STRKEY)],
+        recipient_window_caps: vec![
+            env,
+            stellar_agent_guard_contracts::RecipientCap {
+                recipient: addr(env, RECV_STRKEY),
+                cap: 100,
+            },
+        ],
+        blocked_recipients: vec![env, addr(env, OTHER_STRKEY)],
+        asset_caps: vec![
+            env,
+            stellar_agent_guard_contracts::AssetCap {
+                asset: addr(env, ASSET_STRKEY),
+                per_tx_cap: 50,
+                paused: false,
+            },
+        ],
+        allow_any_recipient: false,
+        active_from: 100,
+        active_until: 200_000,
+        paused: false,
+        dms_grace_secs: 3600,
+        protocol_calls_per_window: 25,
+    }
+}
+
+fn vector_hash(name: &str) -> String {
+    let raw = std::fs::read_to_string("tests/fixtures/policy-hash-vectors.json")
+        .expect("read policy-hash vectors");
+    let doc: serde_json::Value = serde_json::from_str(&raw).expect("vectors are JSON");
+    doc["vectors"]
+        .as_array()
+        .expect("vectors array")
+        .iter()
+        .find(|v| v["name"] == name)
+        .unwrap_or_else(|| panic!("no vector named {name}"))["policy_hash"]
+        .as_str()
+        .expect("policy_hash string")
+        .to_string()
+}
+
+/// `agent-tx policy-hash tests/fixtures/policy-hash-full.json` must print
+/// exactly the hash the contract reports for the same policy. The CLI side of
+/// this pin lives in `tools/agent-tx/src/policy.rs`
+/// (`cli_hashes_match_the_shared_vectors`).
+#[test]
+fn full_policy_hash_matches_the_shared_cli_vector() {
+    let env = Env::default();
+    let (_guard, client) = fresh_guard(&env);
+    env.mock_all_auths();
+    client.set_policy(&vector_policy(&env));
+    let on_chain = client.policy_hash().to_array();
+    assert_eq!(
+        hex_lower(&on_chain),
+        vector_hash("full"),
+        "contract policy_hash drifted from tests/fixtures/policy-hash-vectors.json; \
+         if the encoding change is intentional, regenerate the vectors and update agent-tx"
+    );
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").expect("writing to a String cannot fail");
+        out
+    })
+}

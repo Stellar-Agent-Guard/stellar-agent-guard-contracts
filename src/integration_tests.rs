@@ -8430,3 +8430,106 @@ fn transfer_from_with_the_guard_as_spender_is_parsed_and_scored() {
     assert_eq!(h.emitted_allowed_auth_count(), 1);
     assert_eq!(h.stored_window().unwrap().total, 5);
 }
+
+/// Issue #594: the topics the contract actually publishes for `auth_checked`
+/// must equal the topics pinned in `tests/fixtures/auth-checked-vocabulary.json`.
+/// `tests/auth_checked_vocabulary.rs` already checks the fixture against the
+/// `Error` enum; this closes the other half by driving real decisions and
+/// comparing the emitted event, so a misspelled event name, outcome
+/// (`allowed` / `blocked`) or reason symbol fails here even though the calls
+/// themselves still succeed.
+#[test]
+fn emitted_auth_checked_topics_match_vocabulary_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/auth-checked-vocabulary.json"
+    ))
+    .expect("vocabulary fixture is valid JSON");
+    let fixture_topics = |symbol: &str| -> std::vec::Vec<std::string::String> {
+        fixture["outcomes"]
+            .as_array()
+            .expect("outcomes array")
+            .iter()
+            .find(|outcome| outcome["symbol"] == symbol)
+            .unwrap_or_else(|| panic!("fixture has no outcome for `{symbol}`"))["topics"]
+            .as_array()
+            .expect("topics array")
+            .iter()
+            .map(|topic| topic.as_str().expect("topic string").into())
+            .collect()
+    };
+    let emitted_topics = |env: &Env| -> std::vec::Vec<ScVal> {
+        let all = env.events().all();
+        let events: std::vec::Vec<_> = all
+            .events()
+            .iter()
+            .filter_map(|event| {
+                let xdr::ContractEventBody::V0(v0) = &event.body;
+                (v0.topics.first() == Some(&symbol_val("event_auth_checked")))
+                    .then(|| v0.topics.to_vec())
+            })
+            .collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "exactly one auth_checked event per decision"
+        );
+        events.into_iter().next().unwrap()
+    };
+    let assert_matches = |env: &Env, symbol: &str| {
+        let expected: std::vec::Vec<ScVal> = fixture_topics(symbol)
+            .iter()
+            .map(|topic| symbol_val(topic))
+            .collect();
+        assert_eq!(
+            emitted_topics(env),
+            expected,
+            "emitted auth_checked topics for `{symbol}` drifted from the fixture"
+        );
+    };
+
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let recv = h.recv.clone();
+    let stranger = Address::generate(&h.env);
+    let other_asset = Address::generate(&h.env);
+
+    // No policy installed: default deny.
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "no_policy");
+
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 10;
+    h.install_policy(&policy);
+
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "allowed");
+
+    client.check_detailed(&h.asset, &recv, &11);
+    assert_matches(&h.env, "per_tx_cap_exceeded");
+
+    client.check_detailed(&h.asset, &stranger, &5);
+    assert_matches(&h.env, "recipient_not_allowed");
+
+    // A transfer on an asset outside the allowlist is an unknown contract;
+    // `asset_not_allowed` is the outcome for a listed asset that is paused.
+    client.check_detailed(&other_asset, &recv, &5);
+    assert_matches(&h.env, "unknown_contract");
+
+    policy.asset_caps = soroban_sdk::vec![
+        &h.env,
+        AssetCap {
+            asset: h.asset.clone(),
+            per_tx_cap: 0,
+            paused: true,
+        },
+    ];
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "asset_not_allowed");
+
+    policy.asset_caps = soroban_sdk::Vec::new(&h.env);
+    policy.paused = true;
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "paused");
+}

@@ -41,6 +41,7 @@
 
 mod base32;
 mod network;
+mod policy;
 mod strkey;
 
 use base32::strkey_encode;
@@ -3548,6 +3549,8 @@ mod tests {
             "status",
             "policy",
             "check",
+            "policy-hash",
+            "policy-lint",
         ] {
             let help = subcommand_help(sub);
             assert!(
@@ -4762,6 +4765,8 @@ fn tool_help() -> String {
          \x20 agent-tx policy --guard <C...> [--network testnet|futurenet|mainnet]\n\
          \x20 agent-tx check --guard <C...> --asset <C...> --to <G...> --amount <N> [--network testnet|futurenet|mainnet]\n\
          \x20 agent-tx guards <add|list|remove|set-default> ...\n\
+         \x20 agent-tx policy-hash <policy.json> [--canonical | --json]   (offline)\n\
+         \x20 agent-tx policy-lint <policy.json> [--guard <C...>] [--json] [--deny-warnings]   (offline)\n\
          \n\
          Run `agent-tx <subcommand> --help` for detailed help on any subcommand.\n\
          \n\
@@ -4806,6 +4811,8 @@ fn print_help() {
 
 fn subcommand_help(cmd: &str) -> String {
     match cmd {
+        "policy-hash" => policy::policy_hash_help(),
+        "policy-lint" => policy::policy_lint_help(),
         "preflight" => {
             "Usage: agent-tx preflight --guard <C...> --asset <C...> --to <G|C...> --amount <N> [options]\n\
              \n\
@@ -5535,6 +5542,14 @@ fn main() {
     }
     if cmd == "guards" {
         run_guards(rest);
+        return;
+    }
+    if cmd == "policy-hash" {
+        policy::run_policy_hash(rest);
+        return;
+    }
+    if cmd == "policy-lint" {
+        policy::run_policy_lint(rest);
         return;
     }
     if !matches!(
