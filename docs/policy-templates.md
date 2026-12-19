@@ -153,6 +153,43 @@ validating, or stops round-tripping, `cargo test` fails — preset rot cannot sh
 silently, and adding a file without validation is impossible because discovery is
 dynamic.
 
+## Field-by-field examples
+
+Every policy field has one example the schema accepts and one it rejects. The
+examples live in [`tests/fixtures/policy-field-examples.json`](../tests/fixtures/policy-field-examples.json)
+and are validated against `policy.schema.json` in `tests/policy_schema.rs`, so
+this table cannot drift from the schema. Each example is substituted into an
+otherwise valid policy; nested fields (`protocols[]`, `asset_caps[]`,
+`recipient_window_caps[]`) are substituted into a single array entry. Window
+caps, per-recipient caps, per-asset caps, assets, protocols, recipients and the
+activation bounds (`active_from`, `active_until`) are all covered.
+
+| Field | Valid example | Rejected example | Why it is rejected |
+|---|---|---|---|
+| `per_tx_cap` | `"500"` | `"-5"` | Caps are non-negative decimal strings; a minus sign does not match the pattern. |
+| `window_secs` | `3600` | `-1` | Window length is an unsigned integer; negative values are below the minimum. |
+| `window_cap` | `"150"` | `"1.5"` | Caps are whole-number decimal strings; fractions are rejected. |
+| `assets` | `["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"]` | `["not-a-contract"]` | Every asset must be a contract StrKey (C...). |
+| `protocols` | `[{"contract":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7","fns":["swap"],"paused":false}]` | `[{"contract":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"}]` | A protocol rule needs a contract StrKey (C...), not an account address (G...). |
+| `recipients` | `["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"]` | `["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"]` | Recipients are account StrKeys (G...); a contract address is rejected. |
+| `recipient_window_caps` | `[{"recipient":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX","cap":"10"}]` | `[{"recipient":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"}]` | Each entry needs both `recipient` and `cap`. |
+| `blocked_recipients` | `["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"]` | `["not-an-account"]` | Blocked recipients are account StrKeys (G...). |
+| `asset_caps` | `[{"asset":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7","per_tx_cap":"10","paused":false}]` | `[{"asset":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"}]` | Each entry needs both `asset` and `per_tx_cap`. |
+| `allow_any_recipient` | `true` | `"yes"` | Must be a JSON boolean, not a string. |
+| `active_from` | `1700000000` | `-1` | Activation start is an unsigned Unix timestamp; negative values are rejected. |
+| `active_until` | `1800000000` | `"tomorrow"` | Activation end is an unsigned Unix timestamp (0 means unrestricted); text is rejected. |
+| `paused` | `true` | `1` | Must be a JSON boolean, not a number. |
+| `dms_grace_secs` | `60` | `-60` | Dead-man's-switch grace is an unsigned integer; negative values are rejected. |
+| `protocol_calls_per_window` | `5` | `4294967296` | Fits in a u32; 2^32 is one above the maximum. |
+| `protocols[].contract` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | Contract StrKey (C...) required. |
+| `protocols[].fns` | `["swap","deposit"]` | `["swap","swap"]` | Function names must be unique; null (wildcard) is also valid. |
+| `protocols[].paused` | `true` | `"true"` | Must be a JSON boolean, not a string. |
+| `asset_caps[].asset` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | Contract StrKey (C...) required. |
+| `asset_caps[].per_tx_cap` | `"0"` | `"-1"` | Non-negative decimal string required. |
+| `asset_caps[].paused` | `true` | `"no"` | Must be a JSON boolean. |
+| `recipient_window_caps[].recipient` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | Account StrKey (G...) required. |
+| `recipient_window_caps[].cap` | `"0"` | `10` | Caps are decimal strings, not JSON numbers. |
+
 ## See also
 
 - [SPEC §8 — Config validation](../SPEC.md#8-config-validation-set_policy)

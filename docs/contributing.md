@@ -87,6 +87,31 @@ Writing a host-routed test in `src/integration_tests.rs` is the most valuable te
 
 Unlike unit tests in `src/engine.rs` (which directly invoke `decide()` over mock contexts), integration tests exercise the real Soroban host authorization pipeline: calling `from.require_auth()`, having the host route into `PolicyEngine::__check_auth`, verifying cryptographic signatures, evaluating policy rules, and enforcing ledger updates.
 
+### Contributor checklist
+
+Before opening a PR that claims to test enforcement, confirm each line:
+
+- [ ] The test lives in `src/integration_tests.rs` and drives the real host pipeline, not `engine::decide()` or another helper called directly.
+- [ ] Setup (`initialize`, `install_policy`) happens in mock mode; the asserted operation runs only after `h.enforce(entry)` or one of the approved runners below. `mock_all_auths()` is not active when you assert a verdict.
+- [ ] You used an approved harness helper: `Harness::new()`, `h.base_policy()`, `h.install_policy(&cfg)` / `h.set_policy_enforcing(&cfg)`, `h.transfer_invocation(..)`, `h.guard_entry(&root)`, `h.enforce(entry)`, `h.transfer(..)`, `h.transfer_expect_blocked(..)`, `h.transfer_blocked_reason(..)`, `h.invoke_check_auth_context(..)` (for call shapes the mock asset cannot route), `h.invoke_check_auth_transfer(..)` (exact `Result` of `__check_auth`), or the declarative `GuardScenario` builder.
+- [ ] A denial test asserts the exact reason (`GuardError::X.reason()` or the exact `Err(Ok(GuardError::X))`), not just "it failed".
+- [ ] The test would fail if enforcement were removed: ask what happens if `__check_auth` returned `Ok(())` unconditionally.
+
+#### Negative example: why a direct helper test is not enough
+
+```rust
+// Insufficient (illustrative sketch, not a real test in this repo): this only
+// proves the decision function's arithmetic.
+#[test]
+fn per_tx_cap_direct_helper_only() {
+    let policy = cap_policy(500);
+    let verdicts = engine::decide(&env, &policy, &contexts, now);
+    assert!(verdicts.iter().any(|v| v.is_block()));
+}
+```
+
+This passes even if `__check_auth` never calls `decide()`, if the signature check runs after policy, if the snapshot is loaded from the wrong storage key, if an event is not emitted, or if the real host rejects the entry before the contract runs. It also runs without nonces, expiration, invocation-tree matching or the `from.require_auth()` routing that production traffic goes through. The same scenario written host-routed (see the worked examples below) fails in every one of those cases. Direct `decide()` tests are still the right tool for exhaustive truth-table coverage in `src/engine.rs`; they complement, and never replace, a host-routed test for each enforced rule.
+
 ### 1. How Soroban host authorization works
 
 When a contract call (such as `MockAsset::transfer(from, to, amount)`) executes `from.require_auth()`, the Soroban host validates authority for `from`:
