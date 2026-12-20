@@ -1,0 +1,80 @@
+{
+  "description": "Deliberate schema mismatches (issue #587). Each mutation is applied to a fresh copy of policy.schema.json and the drift check against src/types.rs MUST report an error containing `expect`. If a mutation stops being detected, the drift check has regressed and CI fails. ops: remove (delete the value at `pointer`) or set (replace it with `value`). Pointers are RFC 6901 JSON Pointers into the schema.",
+  "mutations": [
+    {
+      "name": "top-level field missing from schema properties",
+      "op": "remove",
+      "pointer": "/properties/dms_grace_secs",
+      "expect": "PolicyConfig.dms_grace_secs is declared in src/types.rs but missing from the schema properties"
+    },
+    {
+      "name": "schema declares a field the contract type does not have",
+      "op": "set",
+      "pointer": "/properties/surprise_field",
+      "value": { "type": "boolean" },
+      "expect": "PolicyConfig.surprise_field is in the schema but not in src/types.rs"
+    },
+    {
+      "name": "required list omits a contract field",
+      "op": "set",
+      "pointer": "/required",
+      "value": ["per_tx_cap"],
+      "expect": "PolicyConfig.window_secs is required by the contract type but not listed in the schema `required`"
+    },
+    {
+      "name": "integer field retyped as string",
+      "op": "set",
+      "pointer": "/properties/window_secs",
+      "value": { "type": "string" },
+      "expect": "PolicyConfig.window_secs: Rust u64 needs a schema integer"
+    },
+    {
+      "name": "i128 field loses the decimal-string definition",
+      "op": "set",
+      "pointer": "/properties/per_tx_cap",
+      "value": { "type": "integer" },
+      "expect": "PolicyConfig.per_tx_cap: Rust i128 needs the nonNegativeI128 string definition"
+    },
+    {
+      "name": "bool field retyped as integer",
+      "op": "set",
+      "pointer": "/properties/paused",
+      "value": { "type": "integer" },
+      "expect": "PolicyConfig.paused: Rust bool needs a schema boolean"
+    },
+    {
+      "name": "address list retyped as scalar string",
+      "op": "set",
+      "pointer": "/properties/assets",
+      "value": { "type": "string" },
+      "expect": "PolicyConfig.assets: Rust Vec needs a schema array"
+    },
+    {
+      "name": "nested struct field missing from its definition",
+      "op": "remove",
+      "pointer": "/$defs/assetCap/properties/per_tx_cap",
+      "expect": "AssetCap.per_tx_cap is declared in src/types.rs but missing from the schema properties"
+    },
+    {
+      "name": "nested struct field retyped",
+      "op": "set",
+      "pointer": "/$defs/protocolRule/properties/paused",
+      "value": { "type": "string" },
+      "expect": "ProtocolRule.paused: Rust bool needs a schema boolean"
+    },
+    {
+      "name": "optional Rust field made non-nullable in schema",
+      "op": "set",
+      "pointer": "/$defs/protocolRule/properties/fns",
+      "value": { "type": "array", "items": { "type": "string" } },
+      "expect": "ProtocolRule.fns: Rust Option needs a schema type that allows null"
+    },
+    {
+      "name": "array item definition points at the wrong struct",
+      "op": "set",
+      "pointer": "/properties/protocols/items",
+      "value": { "$ref": "#/$defs/assetCap" },
+      "expect": "PolicyConfig.protocols: items must reference the protocolRule definition"
+    }
+  ]
+}

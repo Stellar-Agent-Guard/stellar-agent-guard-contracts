@@ -533,3 +533,19 @@ When a change is enforcement-affecting (changes what `__check_auth` admits or bl
 1. **Deterministic local test:** Implement a comprehensive unit or host-routed integration test using the Soroban test environment (`Harness` / `GuardScenario` in [`src/integration_tests.rs`](../../src/integration_tests.rs)) that precisely exercises the boundary condition or failure path.
 2. **Written rationale:** Include a clear written rationale in the PR description and proof plan documentation explaining why live testnet reproduction is impractical and how the local test suite conclusively guarantees the invariant.
 
+## Deterministic replay fixtures
+
+Some rolling-window cases cannot be proven with a new live testnet transaction: a 30-day
+idle interval needs controlled ledger time, pause/resume replays existing `set_policy` and
+`pause()`/`resume()` window-preservation semantics (issues #289 and #290), and malformed
+amounts are rejected before any host call is authorized. These cases are recorded as
+deterministic host-environment replays and indexed under `deterministic_fixtures` in
+[`index.json`](index.json):
+
+| Fixture | Issue | Scenario | Decision |
+|---|---|---|---|
+| `window_long_gap_replay.json` | #574 | First transfer after a 30-day idle gap prunes the stale entry and is admitted as a fresh single-entry ledger | Allowed, then cap binds |
+| `window_pause_resume.json` | #571 | Pause and resume preserve accumulated spend; the cap still binds after resume | Blocked while paused, then Allowed/Blocked |
+| `window_malformed_amounts.json` | #573 | Zero, negative, and undecodable amounts are blocked and never reduce the rolling total | Blocked |
+
+The existing five live testnet scenarios above are unchanged.

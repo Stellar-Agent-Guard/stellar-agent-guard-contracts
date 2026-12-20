@@ -29,6 +29,9 @@ pub fn propose_admin_rotation(env: Env, new_admin: Address)
 ### Auth placement
 
 `require_auth(Admin)` — only the current policy admin can propose its successor.
+Attempting to route `propose_admin_rotation` through the guarded self-call path
+(`__check_auth` signed by the agent key) is rejected with `SelfFunctionNotAllowed`,
+preserving the separation between administrative authority and agent spending authority.
 
 ### Behavior
 

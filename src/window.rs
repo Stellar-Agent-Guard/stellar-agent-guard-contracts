@@ -25,6 +25,47 @@ use crate::types::{
 };
 use soroban_sdk::{contracttype, Address, Env};
 
+/// Named sortedness invariant (SPEC §3.1): persisted window entries must be
+/// ordered oldest-first by non-decreasing timestamp. Pruning and the bounded
+/// merge backstop rely on this ordering. Compiled only in tests and debug
+/// builds, so release hot paths pay no cost.
+#[cfg(any(test, debug_assertions))]
+pub fn assert_sorted_entries(entries: &soroban_sdk::Vec<SpendEntry>) {
+    let mut prev: Option<u64> = None;
+    for i in 0..entries.len() {
+        if let Some(entry) = entries.get(i) {
+            if let Some(p) = prev {
+                assert!(
+                    entry.ts >= p,
+                    "window invariant violated: entries must be sorted by non-decreasing ts"
+                );
+            }
+            prev = Some(entry.ts);
+        }
+    }
+}
+
+/// Debug/test-only ledger invariant: sorted entries, positive amounts, and a
+/// cached `total` equal to the sum of entry amounts.
+#[cfg(any(test, debug_assertions))]
+fn assert_ledger_invariants(total: i128, entries: &soroban_sdk::Vec<SpendEntry>) {
+    assert_sorted_entries(entries);
+    let mut sum: i128 = 0;
+    for i in 0..entries.len() {
+        if let Some(entry) = entries.get(i) {
+            assert!(
+                entry.amount > 0,
+                "window invariant violated: entry amounts must be positive"
+            );
+            sum = sum.saturating_add(entry.amount);
+        }
+    }
+    assert!(
+        sum == total,
+        "window invariant violated: total must equal the sum of entry amounts"
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowMergeKind {
     GlobalSpend,
@@ -182,11 +223,23 @@ impl Ledger {
             now,
             window_secs,
         );
+        #[cfg(any(test, debug_assertions))]
+        {
+            assert_ledger_invariants(self.total, &self.entries);
+            for i in 0..self.recipients.len() {
+                if let Some(r) = self.recipients.get(i) {
+                    assert_ledger_invariants(r.total, &r.entries);
+                }
+            }
+        }
         removed
     }
 
     /// Record a spend against the global window at `now`.
     pub fn admit(&mut self, now: u64, amount: i128) {
+        if amount <= 0 {
+            return;
+        }
         if let Some((merged_ts, merged_value)) =
             admit_to_ledger(&mut self.total, &mut self.entries, now, amount)
         {
@@ -287,6 +340,8 @@ fn ledger_from_entries(env: &Env, mut entries: soroban_sdk::Vec<SpendEntry>) -> 
             clean.push_back(e);
         }
     }
+    #[cfg(any(test, debug_assertions))]
+    assert_ledger_invariants(acc, &clean);
     SingleLedger {
         total: acc,
         entries: clean,
@@ -378,6 +433,13 @@ fn admit_to_ledger(
                 *total = total.saturating_add(amount);
                 return None;
             }
+            // Cheap append-order check (full-ledger checks run on load and
+            // prune so the bounded-backstop loop stays fast in tests).
+            #[cfg(any(test, debug_assertions))]
+            assert!(
+                now >= last.ts,
+                "window invariant violated: admitted entry must not precede the trailing entry"
+            );
         }
     }
     entries.push_back(SpendEntry { ts: now, amount });
@@ -1082,5 +1144,80 @@ mod tests {
         }
 
         run_reference_trace(&env, 0x5eed_cafe, 8_300, 1_000_000, true);
+    }
+
+    #[test]
+    #[should_panic(expected = "window invariant violated: entries must be sorted")]
+    fn unsorted_fixture_violates_sorted_invariant() {
+        // Issue #572: deliberately unsorted ledger entries must trip the
+        // named sortedness invariant instead of silently corrupting pruning.
+        let env = Env::default();
+        let v = vec![
+            &env,
+            SpendEntry { ts: 200, amount: 5 },
+            SpendEntry { ts: 100, amount: 5 },
+        ];
+        let _ = ledger_from_entries(&env, v);
+    }
+
+    #[test]
+    fn sorted_invariant_accepts_ordered_entries() {
+        let env = Env::default();
+        let v = vec![
+            &env,
+            SpendEntry { ts: 1, amount: 5 },
+            SpendEntry { ts: 1, amount: 7 },
+            SpendEntry { ts: 2, amount: 3 },
+        ];
+        assert_sorted_entries(&v);
+    }
+
+    #[test]
+    fn non_positive_admissions_are_noops_and_never_reduce_total() {
+        // Issue #573: malformed signed amounts cannot lower a rolling total.
+        let env = Env::default();
+        let mut l = Ledger::empty(&env);
+        l.admit(100, 40);
+        l.admit(100, 0);
+        l.admit(100, -25);
+        l.admit(101, -1);
+        assert_eq!(l.total, 40);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l.entries.get(0).unwrap().amount, 40);
+    }
+
+    #[test]
+    fn from_entries_drops_zero_and_negative_amounts() {
+        // Issue #573: persisted malformed entries cannot reduce the total.
+        let env = Env::default();
+        let v = vec![
+            &env,
+            SpendEntry { ts: 0, amount: 20 },
+            SpendEntry { ts: 1, amount: 0 },
+            SpendEntry { ts: 2, amount: -50 },
+            SpendEntry { ts: 3, amount: 10 },
+        ];
+        let l = ledger_from_entries(&env, v);
+        assert_eq!(l.total, 30);
+        assert_eq!(l.entries.len(), 2);
+    }
+
+    #[test]
+    fn long_inactive_interval_replay_fixture() {
+        // Issue #574 / tests/fixtures/window_long_gap_replay.json:
+        // spend at t=1000; 30 days later the stale entry is pruned on the first
+        // transfer and the new transfer is admitted with a cheap single-entry
+        // ledger.
+        let env = Env::default();
+        let mut l = Ledger::empty(&env);
+        l.admit(1_000, 60);
+        assert_eq!(l.total, 60);
+        l.prune(2_593_000, 86_400);
+        assert_eq!(l.total, 0);
+        assert_eq!(l.len(), 0);
+        l.admit(2_593_000, 60);
+        assert_eq!(l.total, 60);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l.entries.get(0).unwrap().ts, 2_593_000);
     }
 }

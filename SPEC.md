@@ -441,6 +441,9 @@ alternatives, and the conditions that would reopen it are recorded in
 Implementation (exact, lazy, bounded):
 
 - Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity).
+  The ordering is a named invariant (`assert_sorted_entries` in `src/window.rs`): entries must
+  be oldest-first with non-decreasing `ts`. The check runs in tests and debug builds only and is
+  excluded from release hot-path cost.
 - On every evaluation: the global and per-recipient spend ledgers bulk-prune their expired
   prefix using binary search over the timestamp-sorted entries to find the first live entry,
   dropping the prefix in O(log n) time instead of sequential O(k) pops. Expiry is tested as
@@ -453,6 +456,11 @@ Implementation (exact, lazy, bounded):
   background writes; the O(expired) pruning cost amortizes over accesses.
 - A new spend coalesces into the trailing entry when it shares the same second
   (`entries.last().ts == now`), so dense bursts in one second stay one entry.
+- **Non-positive amounts:** only amounts `> 0` are ever admitted. Zero, negative, or
+  undecodable transfer amounts are rejected (`InvalidAmount` for `amount <= 0`,
+  `UnknownContract` when decoding fails) and can never reduce or consume the rolling total.
+  The load path also drops non-positive persisted entries so corrupted history cannot lower
+  the recomputed total.
 - **Boundedness backstop:** `MAX_WINDOW_ENTRIES = 8192`. If a write would exceed it, the two
   oldest entries are merged into one whose `ts` is the **newer** of the two and whose `amount`
   is the sum. Merging forward over-counts (the older amount then expires later than it truly
@@ -514,9 +522,10 @@ Suppose a policy lists two SAC assets `[AssetA, AssetB]` with `window_cap = 100`
 
 This keeps the window invariant (§3.1) unchanged: the global `total` is still the sum of all admitted asset spends in the window across all listed assets, and admission requires `total + amount <= window_cap`.
 
-**Invariant (window):** for every authorization decision, the global `total` after any admission equals the
-sum of `entries[i].amount` over global entries whose addition-form predicate `ts + window_secs > now`
-holds — the exact predicate `prune` applies, never the subtraction form `ts > now - window_secs` — and a
+**Invariants (window):** entries are sorted oldest-first by non-decreasing `ts`; every entry has
+`amount > 0`; cached `total` equals the sum of entry amounts; for every authorization decision,
+the global `total` after any admission equals the sum of `entries[i].amount` over global entries
+whose addition-form predicate `ts + window_secs > now` holds — the exact predicate `prune` applies, never the subtraction form `ts > now - window_secs` — and a
 new asset transfer is admitted only if the running total (plus amounts already staged in the same
 request) ≤ the effective cap for that transfer. Per-recipient overrides maintain the same invariant in their own
 `RecipientWindowState`; recipients without an override use the global cap. Both the global cap
@@ -1228,7 +1237,11 @@ A transfer whose `asset` has an `asset_caps` entry with `paused: true` is blocke
    `RecipientBlocked`. The denylist wins over both the allowlist and
    `allow_any_recipient`.
 3. **Recipient allowlist:** if `allow_any_recipient == false`, `recipient ∈ policy.recipients`
-   or block `RecipientNotAllowed`.
+   or block `RecipientNotAllowed`. `recipients` holds any `Address` — a classic `G...`
+   account or a contract `C...` address (paying a contract/router is the common agent case). A
+   contract recipient is admitted or blocked by this rule like any other; enforcement still ends
+   at this SAC transfer boundary (an admitted contract may move the funds onward under its own
+   logic, see §2).
 4. **Per-tx cap:** resolve the effective per-tx cap for the transfer's asset — the matching
    `asset_caps` entry's `per_tx_cap` when non-zero, otherwise the global `per_tx_cap`. If the
    effective cap is non-zero, `amount <= effective_per_tx_cap` or block `PerTxCapExceeded`.

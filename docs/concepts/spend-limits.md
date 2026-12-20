@@ -43,7 +43,7 @@ A fixed 86,400-second bucket (reset-at-midnight style) is a **different guarante
 
 ### How it works
 
-- Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity).
+- Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity). Sortedness (oldest-first, non-decreasing `ts`) is a named invariant checked in tests and debug builds only, so release builds pay no hot-path cost.
 - On every evaluation: while `entries[0].ts + window_secs <= now`, pop from the front and subtract from `total`. Evaluation is lazy — no cron, no background writes; the O(expired) pruning cost amortizes over accesses.
 - A new spend coalesces into the trailing entry when it shares the same second (`entries.last().ts == now`), so dense bursts in one second stay one entry.
 - **Boundedness backstop:** `MAX_WINDOW_ENTRIES = 8192`. If a write would exceed it, the two oldest entries are merged into one whose `ts` is the **newer** of the two and whose `amount` is the sum. Merging forward over-counts (the older amount then expires later than it truly should), which can only make enforcement stricter than policy — it can never admit spend that policy would reject.
@@ -62,7 +62,15 @@ The window is genuinely rolling — the transfer at `t=70` succeeds because the 
 
 ### Invariant
 
-For every authorization decision, `total` after any admission equals the sum of `entries[i].amount` over entries with `ts + window_secs > now`, and a new asset transfer is admitted only if that running total plus the transfer amount ≤ `window_cap`.
+Entries are sorted oldest-first by non-decreasing `ts`, every entry amount is `> 0`, cached `total` equals the sum of entry amounts, and for every authorization decision, `total` after any admission equals the sum of `entries[i].amount` over entries with `ts + window_secs > now`. A new asset transfer is admitted only if that running total plus the transfer amount ≤ `window_cap`.
+
+### Negative, zero, and malformed amounts
+
+Amounts `<= 0` are blocked with `InvalidAmount`. An amount argument that cannot be decoded as `i128` is blocked as `UnknownContract` (default deny). No malformed amount is ever admitted, and no malformed amount can reduce or consume an existing rolling total. Persisted non-positive entries are dropped when the ledger is loaded.
+
+### Pause and resume
+
+Pause is an admin `pause()` or `set_policy` update with `paused: true`; resume is `resume()` or `set_policy` with `paused: false`. Both preserve the rolling window and the dead-man-switch clock (issues #289 and #290). Therefore pausing and resuming keep accumulated spend history, and the cap still binds after resume; only a first install (including after `revoke_policy`) or an explicit `reset_window()` starts a fresh window. See the [Incident Playbook](../incident-playbook.md).
 
 ## Window accounting with per-asset caps
 

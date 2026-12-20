@@ -108,7 +108,10 @@
       "tx": "4c5759298c0364b01d386a5935b964532b04978ea595d96d904d9011f58d64b8",
       "ledger": 4566285,
       "recorded_utc": "08:10:12Z",
-      "event_topics": ["event_auth_checked", "allowed"],
+      "event_topics": [
+        "event_auth_checked",
+        "allowed"
+      ],
       "notes": [
         "Horizon reported successful: true; funds moved guard -> allowed recipient.",
         "Event auth_checked/allowed emitted by the guard during enforced preflight; SAC transfer event fired on-chain."
@@ -127,7 +130,11 @@
       "tx": null,
       "ledger": null,
       "recorded_utc": null,
-      "event_topics": ["event_auth_checked", "blocked", "per_tx_cap_exceeded"],
+      "event_topics": [
+        "event_auth_checked",
+        "blocked",
+        "per_tx_cap_exceeded"
+      ],
       "notes": [
         "1100 > per_tx_cap 1000; blocked pre-broadcast by __check_auth during the enforced simulation, so no transaction hash exists."
       ]
@@ -145,7 +152,11 @@
       "tx": null,
       "ledger": null,
       "recorded_utc": null,
-      "event_topics": ["event_auth_checked", "blocked", "window_cap_exceeded"],
+      "event_topics": [
+        "event_auth_checked",
+        "blocked",
+        "window_cap_exceeded"
+      ],
       "notes": [
         "After scenario 1 spent 50 in the window, 50 + 110 = 160 > window_cap 150 inside the 60s rolling window; blocked pre-broadcast.",
         "Genuinely rolling window (SPENT entries carry spent_ts; expired entries pruned at evaluation time, src/window.rs)."
@@ -164,7 +175,11 @@
       "tx": null,
       "ledger": null,
       "recorded_utc": null,
-      "event_topics": ["event_auth_checked", "blocked", "recipient_not_allowed"],
+      "event_topics": [
+        "event_auth_checked",
+        "blocked",
+        "recipient_not_allowed"
+      ],
       "notes": [
         "Recipient is not in the policy's recipients allowlist; blocked pre-broadcast, the transfer never reached the token contract."
       ]
@@ -182,7 +197,11 @@
       "tx": null,
       "ledger": null,
       "recorded_utc": null,
-      "event_topics": ["event_auth_checked", "blocked", "heartbeat_expired"],
+      "event_topics": [
+        "event_auth_checked",
+        "blocked",
+        "heartbeat_expired"
+      ],
       "notes": [
         "DMS policy (dms_grace_secs 60) installed at tx 1ddad388..., transfer attempted ~65s later with no heartbeat; blocked pre-broadcast.",
         "Only the admin unfreeze() attestation can restore the account; heartbeats are blocked once expired (SPEC section 5)."
@@ -192,7 +211,9 @@
         "by": "GD5S5O2MZ6FSMFH6QILG37KSQNRVR3RPSWBTTV4JOUJ7J6TWLLL5LAVS",
         "tx": "dd327d32b18bfc6cebdf6c956503fe5318e28f8a8bc86a88cb7ee42c5d46b5e5",
         "ledger": null,
-        "event_topics": ["event_unfrozen"]
+        "event_topics": [
+          "event_unfrozen"
+        ]
       },
       "post_reversal": {
         "outcome": "allowed",
@@ -201,7 +222,9 @@
         "tx": "b39457afa59f20d6ac90cd137e917c7efd51e27af4913c6c6308a6e5d0eff512",
         "ledger": 4566327,
         "recorded_utc": "08:13:42Z",
-        "notes": ["Immediately after the unfreeze the agent's transfer succeeded on-chain (Horizon successful: true)."]
+        "notes": [
+          "Immediately after the unfreeze the agent's transfer succeeded on-chain (Horizon successful: true)."
+        ]
       }
     }
   ],
@@ -216,6 +239,35 @@
       "notes": [
         "Recorded in README prose only: same shape as scenario 1, landed while the submission tool was still being brought up. Not one of the five canonical scenarios."
       ]
+    }
+  ],
+  "deterministic_fixtures": [
+    {
+      "id": "window_long_gap_replay",
+      "kind": "deterministic-replay",
+      "issue": 574,
+      "file": "window_long_gap_replay.json",
+      "description": "First transfer after a 30-day idle interval prunes the stale entry and is admitted as a fresh single-entry ledger.",
+      "decision": "Allowed",
+      "fallback_rationale": "This replays the existing lazy-prune behavior through the Soroban host test environment (src/window.rs and src/integration_tests.rs). Deterministic replay is used because submitting a 30-day-later testnet transaction requires controlling ledger time on a live network, which is not available in CI."
+    },
+    {
+      "id": "window_pause_resume",
+      "kind": "deterministic-replay",
+      "issue": 571,
+      "file": "window_pause_resume.json",
+      "description": "Pause and resume preserve accumulated rolling spend (issues #289 and #290); the cap still binds after resume.",
+      "decision": "Blocked while paused, Allowed then Blocked after resume",
+      "fallback_rationale": "This pins the existing pause/resume and set_policy window-preservation semantics through the host-routed auth path. A live testnet proof is not required because the scenario only replays documented admin policy updates."
+    },
+    {
+      "id": "window_malformed_amounts",
+      "kind": "deterministic-replay",
+      "issue": 573,
+      "file": "window_malformed_amounts.json",
+      "description": "Zero and negative transfer amounts return InvalidAmount and leave the rolling total unchanged.",
+      "decision": "Blocked",
+      "fallback_rationale": "Malformed signed amounts are rejected during auth-context parsing before any host call is authorized; the same __check_auth code path is exercised deterministically in the Soroban host test environment, so a live testnet transaction would be rejected pre-broadcast without adding evidence."
     }
   ]
 }
