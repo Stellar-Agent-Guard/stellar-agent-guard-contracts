@@ -27,6 +27,8 @@ pub fn initialize(env: Env, admin: Address, agent_pubkey: BytesN<32>)
 
 Until `set_policy` runs, the account is **default-deny** — every authorization is rejected with `NoPolicy`. This is the safe initial state: the account exists but cannot do anything.
 
+`agent_pubkey` must be a non-zero 32-byte Ed25519 public key. An all-zero key is rejected with `InvalidConfig` because no Ed25519 signature can verify against it (it would permanently brick the account).
+
 ## Example
 
 ```bash
@@ -56,6 +58,18 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
   --agent_pubkey 1cb479acb9bb7d9b3a04a6865f5c44216f8a463d64ea7ceeb1447fee21cdcc05
 # → ❌ transaction simulation failed: HostError: Error(Contract, #2)
 #    (AlreadyInitialized)
+```
+
+### All-zero agent key
+
+```bash
+stellar contract invoke --id <GUARD_CONTRACT_ID> \
+  --network testnet --source-account guard_admin --send=no -- \
+  initialize \
+  --admin <ADMIN_G...> \
+  --agent_pubkey 0000000000000000000000000000000000000000000000000000000000000000
+# → ❌ transaction simulation failed: HostError: Error(Contract, #4)
+#    (InvalidConfig)
 ```
 
 **`AlreadyInitialized` is not a bug — it is your first attempt succeeding.** Deploy
