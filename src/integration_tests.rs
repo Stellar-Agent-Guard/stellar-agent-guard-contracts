@@ -8995,3 +8995,56 @@ fn recipient_override_budget_returns_after_expiry_independently_of_global() {
     h.transfer(&other, 60);
     assert_totals(&h, &recv, 120, 50);
 }
+
+// ── Issue #566: one rolling window shared by every asset ─────────────────
+
+/// The worked example in SPEC §3.1 and `docs/concepts/spend-limits.md`:
+/// spending asset A consumes the rolling budget of asset B.
+#[test]
+fn multiple_assets_consume_one_shared_rolling_window() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let asset_a = h.asset.clone();
+    let asset_b = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &asset_b).initialize(&h.guard, &1_000_000_000);
+    let mut p = h.base_policy();
+    p.assets = vec![&h.env, asset_a.clone(), asset_b.clone()];
+    p.per_tx_cap = 100;
+    p.window_cap = 100;
+    p.window_secs = 3_600;
+    // A per-asset override changes B's per-tx cap, not its window.
+    p.asset_caps = vec![
+        &h.env,
+        AssetCap {
+            asset: asset_b.clone(),
+            per_tx_cap: 80,
+            paused: false,
+        },
+    ];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&recv, 60); // asset A
+    assert_eq!(h.stored_window().unwrap().total, 60);
+
+    h.asset = asset_b; // signed transfers now target asset B
+    let reason = h.transfer_blocked_reason(&recv, 81);
+    assert!(
+        reason.contains("Error(Contract, #22)"),
+        "expected PerTxCapExceeded, got: {reason}"
+    );
+    let reason = h.transfer_blocked_reason(&recv, 60);
+    assert!(
+        reason.contains("Error(Contract, #23)"),
+        "expected WindowCapExceeded, got: {reason}"
+    );
+    h.transfer(&recv, 40); // exactly the shared remainder
+    assert_eq!(h.stored_window().unwrap().total, 100);
+
+    h.asset = asset_a; // exhausted for A too, not just for B
+    h.transfer_expect_blocked(&recv, 1);
+
+    h.set_time(4_600); // both spends expired: either asset may use the budget
+    h.transfer(&recv, 100);
+    assert_eq!(h.stored_window().unwrap().total, 100);
+}

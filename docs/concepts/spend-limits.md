@@ -73,6 +73,22 @@ A SAC transfer is admitted only if both of the following hold:
 1. The transfer amount is ≤ the asset's *effective* per-tx cap (the per-asset override if present, otherwise the global `per_tx_cap`).
 2. The running window total plus the transfer amount is ≤ `window_cap` (when `window_cap > 0`).
 
+### Example: two assets, one budget
+
+```
+Policy: assets = [A, B], per_tx_cap = 100, asset_caps = { B: 80 },
+        window_cap = 100, window_secs = 3600
+
+t=1000: transfer 60 of A  → Allowed (shared total: 60)
+t=1000: transfer 81 of B  → Blocked, per_tx_cap_exceeded (81 > 80)
+t=1000: transfer 60 of B  → Blocked, window_cap_exceeded (60 + 60 = 120 > 100)
+t=1000: transfer 40 of B  → Allowed (shared total: 100)
+t=1000: transfer 1 of A   → Blocked, window_cap_exceeded (100 + 1 = 101 > 100)
+t=4600: transfer 100 of A → Allowed (both earlier spends expired)
+```
+
+B is blocked at 60 even though no B has been spent yet. The total adds raw token amounts with no price or decimals conversion, so one unit of A and one unit of B count the same. For independent budgets, use a separate guard account per asset.
+
 The window total is therefore shared across assets, while the per-tx admission threshold is per-asset. Full per-asset windows are out of scope for this change and would be a separate feature if demanded.
 
 ## Configuration interaction

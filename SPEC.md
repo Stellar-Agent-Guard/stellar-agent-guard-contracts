@@ -509,6 +509,9 @@ The rolling `window_cap` stays global and shared across all assets.
 Suppose a policy lists two SAC assets `[AssetA, AssetB]` with `window_cap = 100`, `window_secs = 3600`, and `per_tx_cap = 100`:
 1. Spend 60 on `AssetA`: the running rolling window total increases from `0` to `60` (`<= 100`), so the transfer is admitted.
 2. Spend 60 on `AssetB`: even though zero `AssetB` has been transferred so far, the shared window total is already `60`. The projected aggregate total is `60 + 60 = 120 > 100`, so the second transfer is blocked with `WindowCapExceeded`.
+3. Spend 40 on `AssetB`: the total reaches exactly `100`, so the transfer is admitted. Neither asset can spend again until an entry expires.
+
+This sequence is pinned by `multiple_assets_consume_one_shared_rolling_window` (`src/integration_tests.rs`).
 
 **V2 direction:** Full per-asset rolling ledgers (independent window caps and running totals per asset) are the v2 direction and are tracked in [issue #56](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/56). Until then, this cross-asset aggregation is the actual semantics: operators who require isolated rolling budgets across different tokens should deploy separate guard accounts with single-asset policies.
 
