@@ -271,7 +271,7 @@ Tooling can validate this CLI JSON shape against the checked-in
 | `window_cap` | `i128` | rolling cap within `window_secs` (shared across all assets in `assets`); `0` = disabled |
 | `assets` | `Vec<Address>` | SAC token contracts whose transfers get parsed and enforced |
 | `protocols` | `Vec<ProtocolRule>` | allowlisted non-asset contracts (`contract` + optional `fns: Option<Vec<Symbol>>`); **this authorizes the contract's whole function body — it can move funds beyond `per_tx_cap`/`window_cap`** ([SPEC §2.2](SPEC.md#22-what-a-protocol-allowlist-entry-actually-authorizes-issue-322)) |
-| `recipients` | `Vec<Address>` | allowed SAC transfer destinations |
+| `recipients` | `Vec<Address>` | allowed SAC transfer destinations (account or contract addresses; sending to an allowlisted contract hands value to that contract's logic — see [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing)) |
 | `recipient_window_caps` | `Vec<RecipientCap>` | per-recipient rolling-window cap overrides; recipients not listed use the global `window_cap` |
 | `blocked_recipients` | `Vec<Address>` | denied SAC transfer destinations; checked before the allowlist and `allow_any_recipient` |
 | `allow_any_recipient` | `bool` | escape hatch: skip the recipient allowlist (caps still apply) |
