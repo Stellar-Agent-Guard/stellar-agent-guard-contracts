@@ -165,7 +165,7 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 320 tests, isolated (no network)
+cargo test                                      # 330 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 #   summed across every test binary: 320 passed; 0 failed
@@ -244,8 +244,10 @@ dead-man-switch clock** ([issue #289](https://github.com/Stellar-Agent-Guard/ste
 pausing, tightening, or widening a policy does not hand the agent a fresh budget or a
 fresh grace period. Only a *first* install (no policy stored, including an install after
 `revoke_policy`) seeds an empty window and arms the dead-man-switch clock at install time
-(a fresh policy gets full grace). To zero the window explicitly, call
-[`reset_window`](#reset_window) below. The `PolicyConfig` fields:
+(a fresh policy gets full grace). Pause and resume follow the same rule: `pause()`/`resume()`
+or `set_policy` with `paused: true|false` keep accumulated spend counted (see
+[`docs/incident-playbook.md`](docs/incident-playbook.md)). To zero the window explicitly,
+call [`reset_window`](#reset_window) below. The `PolicyConfig` fields:
 
 > ⚠️ **Caps are not continuous across every policy change.** An ordinary edit keeps the
 > ledger, so the cap keeps binding against the same accumulated spend — but two admin-attested
@@ -1039,7 +1041,10 @@ Because the ledger holds at most one entry per second, accounting is exact for a
 exact for a sparse spender but falls back to the conservative merge once spending sustains
 1 Hz for 8192 s, and that merge can only make enforcement stricter, never looser (SPEC §3.1).
 Each successful admission that triggers the merge emits `event_window_merged` with the ledger
-kind, retained timestamp, and merged spend amount or protocol call count (SPEC §9).
+kind, retained timestamp, and merged spend amount or protocol call count (SPEC §9). Entries are
+kept sorted oldest-first (a named invariant checked in tests/debug builds only), only positive
+amounts are admitted (zero/negative/malformed amounts are blocked and never reduce the total),
+and a long idle gap is pruned lazily on the next transfer (see `tests/fixtures/index.json`).
 See [Storage rent and TTL cost model](docs/rent-and-ttl.md) for approximate XLM costs,
 who pays extension rent, and the underfunded-expiry failure mode.
 
@@ -1191,7 +1196,7 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-320 tests (unit + integration) cover the policy decision engine — including the regression
+330 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement

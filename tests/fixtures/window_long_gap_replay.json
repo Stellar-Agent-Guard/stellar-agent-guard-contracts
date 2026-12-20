@@ -1,0 +1,40 @@
+{
+  "id": "window_long_gap_replay",
+  "issue": 574,
+  "kind": "deterministic-replay",
+  "description": "First transfer after a long inactive interval (30 days) prunes the stale entry and is admitted with a single fresh entry.",
+  "policy": {
+    "window_secs": 86400,
+    "window_cap": 100,
+    "per_tx_cap": 0,
+    "paused": false
+  },
+  "before": {
+    "now": 1000,
+    "total": 60,
+    "entries": [
+      { "ts": 1000, "amount": 60 }
+    ]
+  },
+  "action": {
+    "type": "transfer",
+    "amount": 60,
+    "at": 2593000,
+    "idle_seconds": 2592000
+  },
+  "decision": "Allowed",
+  "after": {
+    "now": 2593000,
+    "total": 60,
+    "entries": [
+      { "ts": 2593000, "amount": 60 }
+    ],
+    "pruned_entries": 1
+  },
+  "follow_up": {
+    "action": { "type": "transfer", "amount": 50, "at": 2593000 },
+    "decision": "Blocked",
+    "reason": "window_cap_exceeded",
+    "after_total": 60
+  }
+}
