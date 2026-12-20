@@ -8533,3 +8533,65 @@ fn emitted_auth_checked_topics_match_vocabulary_fixture() {
     client.check_detailed(&h.asset, &recv, &5);
     assert_matches(&h.env, "paused");
 }
+
+#[test]
+fn heartbeat_freshness_boundaries_before_at_and_after_grace() {
+    let mut h = Harness::new();
+    h.set_time(1_000);
+    let mut p = h.base_policy();
+    p.dms_grace_secs = 60;
+    h.install_policy(&p);
+
+    // Before threshold: now - last_heartbeat = 59 <= 60 (fresh, allowed).
+    h.set_time(1_059);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_059, 1_119)));
+
+    // Exactly at threshold: now - last_heartbeat = 60 <= 60 (inclusive, allowed).
+    h.set_time(1_119);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_119, 1_179)));
+
+    // After threshold: now - last_heartbeat = 61 > 60 (stale, blocked).
+    h.set_time(1_180);
+    h.heartbeat_expect_blocked(GuardError::HeartbeatExpired);
+}
+
+#[test]
+fn admin_rotation_through_guarded_self_call_is_blocked() {
+    let mut h = Harness::new();
+    let policy = h.base_policy();
+    h.install_policy(&policy);
+    let rogue_admin = Address::generate(&h.env);
+    let root = h.propose_admin_invocation(&rogue_admin);
+    let context = soroban_sdk::auth::Context::Contract(soroban_sdk::auth::ContractContext {
+        contract: h.guard.clone(),
+        fn_name: Symbol::new(&h.env, "propose_admin_rotation"),
+        args: (rogue_admin.clone(),).into_val(&h.env),
+    });
+
+    let result = h.invoke_check_auth_context(&root, context);
+    assert_eq!(result, Err(Ok(GuardError::SelfFunctionNotAllowed)));
+
+    let (_, pending) = h.stored_admins();
+    assert!(pending.is_none());
+}
+
+#[test]
+fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
+    let mut h = Harness::new();
+    let unrelated_key = SigningKey::from_bytes(&[99u8; 32]);
+    let recv = h.recv.clone();
+
+    let res = h.invoke_check_auth_transfer(&h.guard.clone(), &unrelated_key, &recv, 50);
+    assert_eq!(
+        res,
+        Err(Err(InvokeError::Abort)),
+        "authorization signed by an unrelated key must abort in ed25519_verify"
+    );
+    assert_eq!(
+        h.emitted_allowed_auth_count(),
+        0,
+        "wrong-signer abort must not emit auth_checked or leak key material"
+    );
+}

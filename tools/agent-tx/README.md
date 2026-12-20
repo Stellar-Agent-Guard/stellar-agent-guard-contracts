@@ -476,6 +476,12 @@ Avoid passing the secret directly on the command line (`--agent-secret S...`) as
 
 If using `--agent-secret` with a value, the secret is still accepted but less secure. The tool will accept it for backward compatibility, but users are strongly encouraged to use `AGENT_SECRET` or a file.
 
+Contract addresses (`C...`) or other non-secret-seed values are rejected deterministically before submission:
+
+```json
+{"outcome":"failed","reason":"--agent-secret must be a Stellar secret seed ('S...') or a path to a file containing one"}
+```
+
 ## AGENT_TX_DEBUG output
 
 Set the `AGENT_TX_DEBUG` environment variable to enable detailed diagnostic output to stderr, including:
