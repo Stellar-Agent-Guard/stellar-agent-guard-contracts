@@ -25,7 +25,7 @@ fn __check_auth(
 
 1. **Load the registered agent pubkey** from instance storage. Missing → `NotInitialized` (default-deny until `initialize`).
 
-2. **Verify the Ed25519 signature.** Calls `env.crypto().ed25519_verify(agent, signature_payload, signatures)`. A wrong key or bad signature **traps the frame** — the host rejects the authorization before any policy logic runs.
+2. **Verify the Ed25519 signature.** Calls `env.crypto().ed25519_verify(agent, signature_payload, signatures)`. A wrong key or bad signature **traps the frame** — the host rejects the authorization before any policy logic runs. The host-computed payload binds the network, nonce, expiry ledger, and the full invocation tree (contract, function, and arguments), so a signature cannot be replayed after changing recipient, asset, amount, or function; the mismatch is rejected at signature verification (`failed ED25519 verification`).
 
 3. **Snapshot policy state.** Loads `PolicyConfig` (missing → `NoPolicy`), `AdminFrozen`, `LastHeartbeat`, and ledger time.
 
