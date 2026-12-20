@@ -41,6 +41,7 @@
 * [Enforcement Scope](enforcement-scope.md)
 * [Scenario Matrix](scenario-matrix.md)
 * [Reason Glossary](reason-glossary.md)
+* [Error Code Reference](error-codes.md)
 * [Audit Pack](audit-pack.md)
 * [Contributing](contributing.md)
 * [FAQ](faq.md)

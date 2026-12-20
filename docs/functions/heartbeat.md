@@ -51,7 +51,9 @@ AGENT_SECRET=SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4 \
 
 ### Heartbeat after grace expires
 
-If `dms_grace_secs > 0` and `now - last_heartbeat > dms_grace_secs`, the heartbeat is blocked with `HeartbeatExpired`. The agent cannot revive itself — only the admin's `unfreeze()` can.
+`dms_grace_secs` is measured in **seconds** and is **inclusive** at the boundary:
+- **Fresh (allowed):** `now - last_heartbeat <= dms_grace_secs` (including `now - last_heartbeat == dms_grace_secs`).
+- **Stale (blocked):** `now - last_heartbeat > dms_grace_secs` — the heartbeat is blocked with `HeartbeatExpired`. The agent cannot revive itself — only the admin's `unfreeze()` can.
 
 ### Heartbeat while admin-frozen
 
