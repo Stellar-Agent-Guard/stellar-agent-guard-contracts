@@ -1228,7 +1228,11 @@ A transfer whose `asset` has an `asset_caps` entry with `paused: true` is blocke
    `RecipientBlocked`. The denylist wins over both the allowlist and
    `allow_any_recipient`.
 3. **Recipient allowlist:** if `allow_any_recipient == false`, `recipient ∈ policy.recipients`
-   or block `RecipientNotAllowed`.
+   or block `RecipientNotAllowed`. `recipients` holds any `Address` — a classic `G...`
+   account or a contract `C...` address (paying a contract/router is the common agent case). A
+   contract recipient is admitted or blocked by this rule like any other; enforcement still ends
+   at this SAC transfer boundary (an admitted contract may move the funds onward under its own
+   logic, see §2).
 4. **Per-tx cap:** resolve the effective per-tx cap for the transfer's asset — the matching
    `asset_caps` entry's `per_tx_cap` when non-zero, otherwise the global `per_tx_cap`. If the
    effective cap is non-zero, `amount <= effective_per_tx_cap` or block `PerTxCapExceeded`.
