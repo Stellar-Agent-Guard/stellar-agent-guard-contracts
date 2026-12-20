@@ -8931,3 +8931,67 @@ fn one_second_window_caps_same_timestamp_and_resets_at_next() {
         h.transfer_expect_blocked(&recv, 1);
     }
 }
+
+// ── Issue #565: recipient override after its entries expire ──────────────
+
+/// Record, expire, and repeat a transfer to a recipient with a cap override.
+/// The recipient ledger must free its budget on expiry without disturbing the
+/// global ledger, which still holds a later spend to someone else.
+#[test]
+fn recipient_override_budget_returns_after_expiry_independently_of_global() {
+    fn assert_totals(h: &Harness, recipient: &Address, global: i128, recipient_total: i128) {
+        let window = h.stored_window().expect("window persisted");
+        assert_eq!(window.total, global, "global total");
+        assert_eq!(window.recipients.len(), 1, "only the override is tracked");
+        let tracked = window.recipients.get(0).unwrap();
+        assert_eq!(&tracked.recipient, recipient);
+        assert_eq!(tracked.total, recipient_total, "recipient total");
+    }
+
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.recipients = vec![&h.env, recv.clone(), other.clone()];
+    p.window_secs = 100;
+    p.window_cap = 120;
+    p.recipient_window_caps = vec![
+        &h.env,
+        RecipientCap {
+            recipient: recv.clone(),
+            cap: 50,
+        },
+    ];
+    h.install_policy(&p);
+
+    // Record: the override is exhausted while global headroom remains.
+    h.set_time(1_000);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 50, 50);
+    h.transfer_expect_blocked(&recv, 1);
+
+    // A recipient without an override only moves the global total.
+    h.set_time(1_050);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Last live second: still suppressed, and the denial changes nothing.
+    h.set_time(1_099);
+    h.transfer_expect_blocked(&recv, 1);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Expire and repeat: the stale entry leaves both ledgers, so the full
+    // override is available again; the t=1_050 spend stays in the global one.
+    h.set_time(1_100);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 110, 50);
+    h.transfer_expect_blocked(&recv, 1); // recipient cap; global has 10 left
+    h.transfer(&other, 10);
+    assert_totals(&h, &recv, 120, 50);
+
+    // The other recipient's first spend expires from the global ledger only.
+    h.set_time(1_150);
+    h.transfer_expect_blocked(&recv, 1);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 120, 50);
+}
