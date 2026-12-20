@@ -353,6 +353,16 @@ struct AuthMeters {
     memcmp: i64,
 }
 
+/// Host accounting for one `__check_auth` frame, used by the allocation
+/// regression test (issue #585).
+#[derive(Debug, Clone, Copy)]
+struct AllocMeters {
+    /// Bytes the frame allocated through the host's metered allocator.
+    mem_bytes: i64,
+    /// CPU instructions charged to the frame.
+    instructions: i64,
+}
+
 /// Number of events named `name` emitted by the **most recent** top-level
 /// invocation (SPEC §9).
 ///
@@ -1536,6 +1546,32 @@ impl Harness {
             memory_read_entries: detailed.resources.memory_read_entries,
             memcmp: memcmp_charges(&self.env),
         }
+    }
+
+    /// Run one real, agent-signed transfer authorization and return its
+    /// outcome with the host's memory and instruction accounting for that
+    /// root `__check_auth` frame (issue #585). Unlike `measure_authorization`
+    /// this accepts either verdict, so allow and deny paths share one probe.
+    fn measure_allocation(
+        &mut self,
+        to: &Address,
+        amount: i128,
+    ) -> (Result<(), Result<GuardError, InvokeError>>, AllocMeters) {
+        let root = self.transfer_invocation(&self.guard, to, amount);
+        let context = self.transfer_context(&self.guard, to, amount);
+        let outcome = self.invoke_check_auth_context(&root, context);
+        let detailed = self
+            .env
+            .host()
+            .get_detailed_last_invocation_resources()
+            .expect("the check_auth frame is metered");
+        (
+            outcome,
+            AllocMeters {
+                mem_bytes: detailed.resources.mem_bytes,
+                instructions: detailed.resources.instructions,
+            },
+        )
     }
 
     /// Invoke `__check_auth` directly via host routing and return the exact outcome:
@@ -8574,6 +8610,94 @@ fn transfer_from_with_the_guard_as_spender_is_parsed_and_scored() {
     assert_eq!(result, Ok(()));
     assert_eq!(h.emitted_allowed_auth_count(), 1);
     assert_eq!(h.stored_window().unwrap().total, 5);
+}
+
+#[test]
+fn authorization_allocation_stays_within_budget_on_allow_and_deny() {
+    // ── Why this test exists (issue #585) ─────────────────────────────────
+    // An allocation regression in the authorization path can make a correct
+    // policy unusable under Soroban's per-transaction resource limits without
+    // changing any verdict. Verdict tests cannot see that, so this pins the
+    // host-metered `mem_bytes` and `instructions` of a real, signed
+    // `__check_auth` frame for one representative allow and one deny.
+    //
+    // ── Budget and threshold rationale ────────────────────────────────────
+    // * Measured on the host-routed path (`try_invoke_contract_check_auth`), so
+    //   the numbers describe exactly the `__check_auth` frame, not the asset
+    //   call that triggers it.
+    // * The metering is deterministic for a fixed soroban-sdk version and a
+    //   fixed harness policy: repeated runs return identical values, which the
+    //   test asserts. The ceilings therefore need headroom only for legitimate
+    //   growth, not for noise.
+    // * Each ceiling is the measured value rounded up with about 25% headroom.
+    //   That is tight enough that an accidental extra allocation of a few
+    //   hundred bytes per entry or a doubled storage read trips it, and loose
+    //   enough that a soroban-sdk bump that shifts costs by a few percent does
+    //   not. If a deliberate change raises the cost, update the constant in
+    //   the same PR and say why in the PR body.
+    // * The Soroban network limits are far higher (tens of MB of memory and
+    //   100M instructions per transaction), so these ceilings are a regression
+    //   tripwire well inside the real limit, not the limit itself.
+    const ALLOW_MEM_BYTES_CEILING: i64 = 25_000;
+    const ALLOW_INSTRUCTIONS_CEILING: i64 = 780_000;
+    const DENY_MEM_BYTES_CEILING: i64 = 20_000;
+    const DENY_INSTRUCTIONS_CEILING: i64 = 745_000;
+
+    let mut h = Harness::new();
+    let policy = h.base_policy();
+    h.install_policy(&policy);
+    let recv = h.recv.clone();
+    let stranger = Address::generate(&h.env);
+
+    // Allow: allowlisted asset and recipient.
+    let (outcome, allow) = h.measure_allocation(&recv, 5);
+    assert_eq!(outcome, Ok(()), "the harness policy allows this transfer");
+
+    // Deny: same shape, recipient outside the allowlist.
+    let (outcome, deny) = h.measure_allocation(&stranger, 5);
+    assert_eq!(
+        outcome,
+        Err(Ok(GuardError::RecipientNotAllowed)),
+        "an unlisted recipient must be denied"
+    );
+
+    std::println!("allocation allow={allow:?} deny={deny:?}");
+
+    // Determinism: the same call, measured again, costs exactly the same.
+    let (_, allow_again) = h.measure_allocation(&recv, 5);
+    assert_eq!(
+        allow.mem_bytes, allow_again.mem_bytes,
+        "mem_bytes is deterministic"
+    );
+    assert_eq!(
+        allow.instructions, allow_again.instructions,
+        "instructions are deterministic"
+    );
+
+    assert!(
+        allow.mem_bytes > 0 && deny.mem_bytes > 0,
+        "the probe must observe real allocations, got allow={allow:?} deny={deny:?}"
+    );
+    assert!(
+        allow.mem_bytes <= ALLOW_MEM_BYTES_CEILING,
+        "allow path allocates {} bytes, ceiling {ALLOW_MEM_BYTES_CEILING}",
+        allow.mem_bytes
+    );
+    assert!(
+        allow.instructions <= ALLOW_INSTRUCTIONS_CEILING,
+        "allow path costs {} instructions, ceiling {ALLOW_INSTRUCTIONS_CEILING}",
+        allow.instructions
+    );
+    assert!(
+        deny.mem_bytes <= DENY_MEM_BYTES_CEILING,
+        "deny path allocates {} bytes, ceiling {DENY_MEM_BYTES_CEILING}",
+        deny.mem_bytes
+    );
+    assert!(
+        deny.instructions <= DENY_INSTRUCTIONS_CEILING,
+        "deny path costs {} instructions, ceiling {DENY_INSTRUCTIONS_CEILING}",
+        deny.instructions
+    );
 }
 
 /// Issue #594: the topics the contract actually publishes for `auth_checked`

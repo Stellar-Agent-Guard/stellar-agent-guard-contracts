@@ -269,7 +269,8 @@ This removes all `target/` directories and `*.wasm` artifacts. The `.gitignore` 
    `src/integration_tests.rs` rather than testing under blanket mock auth.
    Tests asserting enforcement must use `Harness::enforce()` or `GuardScenario`
    (`set_auths`) so `__check_auth` is genuinely exercised. See the full
-   walkthrough in [`docs/contributing.md`](docs/contributing.md#writing-host-routed-integration-tests)
+   walkthrough and the short contributor checklist (approved helpers plus a negative
+   example) in [`docs/contributing.md`](docs/contributing.md#writing-host-routed-integration-tests)
    and the module header of [`src/integration_tests.rs`](src/integration_tests.rs).
 9. **Adding a new Error variant:** Adding a denial reason touches at least five
    places — the enum, the `reason()` mapping, the decision site & `decision-table.json`,
