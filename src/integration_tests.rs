@@ -8864,3 +8864,70 @@ fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
         "wrong-signer abort must not emit auth_checked or leak key material"
     );
 }
+
+// ── Issue #564: smallest supported rolling window ────────────────────────
+
+/// SPEC §8: an enabled global or per-recipient cap needs `window_secs >= 1`;
+/// zero is legal only while both are disabled.
+#[test]
+fn minimum_window_duration_is_one_second_when_a_cap_is_enabled() {
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+
+    for (window_cap, recipient_cap, window_secs, valid) in [
+        (0, 0, 0, true),
+        (50, 0, 0, false),
+        (50, 0, 1, true),
+        (0, 50, 0, false),
+        (0, 50, 1, true),
+    ] {
+        let mut p = h.base_policy();
+        p.window_cap = window_cap;
+        p.window_secs = window_secs;
+        p.recipient_window_caps = vec![
+            &h.env,
+            RecipientCap {
+                recipient: h.recv.clone(),
+                cap: recipient_cap,
+            },
+        ];
+        let expected = if valid {
+            ValidationOutcome::Valid
+        } else {
+            ValidationOutcome::Invalid(PolicyRuleId::WindowRequiresWidth)
+        };
+        assert_eq!(client.validate_policy(&p), expected);
+        assert_eq!(client.try_set_policy(&p).is_ok(), valid);
+    }
+}
+
+/// A one-second window still enforces its cap within a timestamp, and frees
+/// the whole budget at the next one — including at ledger timestamp 0.
+#[test]
+fn one_second_window_caps_same_timestamp_and_resets_at_next() {
+    for start in [0, 1_000] {
+        let mut h = Harness::new();
+        let recv = h.recv.clone();
+        let mut p = h.base_policy();
+        p.window_secs = 1;
+        p.window_cap = 50;
+        h.install_policy(&p);
+
+        h.set_time(start);
+        h.transfer(&recv, 30);
+        h.transfer(&recv, 20); // same timestamp: exactly at the cap
+        let reason = h.transfer_blocked_reason(&recv, 1);
+        assert!(
+            reason.contains("Error(Contract, #23)"),
+            "expected WindowCapExceeded, got: {reason}"
+        );
+        assert_eq!(h.stored_window().unwrap().total, 50);
+
+        h.set_time(start + 1);
+        h.transfer(&recv, 50);
+        let window = h.stored_window().unwrap();
+        assert_eq!((window.total, window.entries.len()), (50, 1));
+        assert_eq!(window.entries.get(0).unwrap().ts, start + 1);
+        h.transfer_expect_blocked(&recv, 1);
+    }
+}

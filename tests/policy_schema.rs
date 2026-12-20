@@ -601,3 +601,35 @@ fn every_policy_field_has_a_valid_and_a_rejected_example() {
         }
     }
 }
+
+/// Issue #564: the schema's minimum window duration matches `set_policy` —
+/// `1` once a global or per-recipient cap is enabled, `0` only with both off.
+#[test]
+fn minimum_window_duration_matches_contract_validation() {
+    let root = root();
+    let read = |path: &str| -> Value {
+        serde_json::from_slice(&fs::read(root.join(path)).expect("read JSON")).expect("parse JSON")
+    };
+    let schema = jsonschema::validator_for(&read("policy.schema.json")).expect("compile schema");
+    let base = read("tests/fixtures/policy-config-parity.json");
+    let recipient = base["recipients"][0].clone();
+
+    for (window_cap, recipient_cap, window_secs, valid) in [
+        ("0", "0", 0, true),
+        ("50", "0", 0, false),
+        ("50", "0", 1, true),
+        ("0", "50", 0, false),
+        ("0", "50", 1, true),
+    ] {
+        let mut policy = base.clone();
+        policy["window_cap"] = window_cap.into();
+        policy["window_secs"] = window_secs.into();
+        policy["recipient_window_caps"] =
+            serde_json::json!([{ "recipient": recipient, "cap": recipient_cap }]);
+        assert_eq!(
+            schema.is_valid(&policy),
+            valid,
+            "window_cap={window_cap}, recipient_cap={recipient_cap}, window_secs={window_secs}"
+        );
+    }
+}
