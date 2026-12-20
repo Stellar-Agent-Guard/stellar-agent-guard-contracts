@@ -21,3 +21,10 @@ hex = "0.4"
 dirs = "5"
 # OS randomness for the low half of the guard auth nonce (see `fresh_auth_nonce`).
 getrandom = "0.2"
+
+# Issue #399: agent-tx is CI-gated (fmt/clippy/test/build) like the root crate.
+# `all = "deny"` matches the root lint posture; `pedantic` is not enabled here
+# yet because this CLI has pre-existing pedantic debt (unlike the contract's
+# enforcement path). Promote to `pedantic = "deny"` in a dedicated cleanup.
+[lints.clippy]
+all = "deny"

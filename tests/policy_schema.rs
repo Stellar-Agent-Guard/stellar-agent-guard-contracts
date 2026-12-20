@@ -81,6 +81,31 @@ fn presets_and_scval_parity_vector_match_policy_schema() {
 }
 
 #[test]
+fn modified_schema_produces_clear_example_failure() {
+    let root = root();
+    let mut schema_json: Value = serde_json::from_slice(
+        &fs::read(root.join("policy.schema.json")).expect("read policy schema"),
+    )
+    .expect("parse policy schema");
+    // Tighten schema in a way current presets intentionally do not satisfy.
+    schema_json["properties"]["dms_grace_secs"]["minimum"] = serde_json::json!(999_999_999_u64);
+    let schema = jsonschema::validator_for(&schema_json).expect("compile modified schema");
+
+    let preset_path = root.join(PRESET_DIR).join("day-trader-agent.json");
+    let value: Value = serde_json::from_slice(&fs::read(&preset_path).expect("read preset"))
+        .expect("parse preset");
+    let err = schema
+        .iter_errors(&value)
+        .next()
+        .expect("modified schema must reject an existing preset");
+    let message = err.to_string();
+    assert!(
+        message.contains("dms_grace_secs") || message.contains("minimum"),
+        "failure should identify the schema mismatch clearly, got: {message}"
+    );
+}
+
+#[test]
 fn schema_rejects_duplicate_values_in_policy_lists() {
     let root = root();
     let schema_json: Value = serde_json::from_slice(

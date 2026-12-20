@@ -333,6 +333,37 @@ without needing auth.
 
 These reads use `getLedgerEntries` and `simulateTransaction` — no auth, no submission, no sequence advancement.
 
+## Offline policy tools
+
+These two commands read a policy JSON file (the shape of
+[`policy.schema.json`](../../policy.schema.json)) and never touch the network.
+
+### `policy-hash`
+
+```bash
+agent-tx policy-hash policy.json            # canonical JSON, then `policy_hash: <hex>`
+agent-tx policy-hash policy.json --canonical
+agent-tx policy-hash policy.json --json     # {"canonical_policy", "policy_hash", "xdr_hex"}
+```
+
+Prints the canonical form of the policy and the hash the guard reports from
+`policy_hash()` once the policy is installed (SHA-256 of the canonical XDR). Key order,
+whitespace and optional-field spelling do not change the output; list order does. An
+invalid document exits 1 with one `error <field path>: <reason>` line per problem on
+stderr.
+
+### `policy-lint`
+
+```bash
+agent-tx policy-lint policy.json --guard C...  [--json] [--deny-warnings]
+```
+
+Reports findings as `error` (the contract rejects this policy) or `warning` (accepted,
+but likely a mistake), each with a field path such as `/recipients/1`. Exit codes: `0`
+no errors, `1` errors or an unreadable file, `2` warnings only with `--deny-warnings`.
+`--guard` adds the "guard's own address in a list" check. See
+[docs/policy-templates.md](../../docs/policy-templates.md) for what is flagged.
+
 ## Preflight (deprecated in favor of `check`)
 
 Run a transfer simulation without submitting a transaction:
@@ -444,6 +475,12 @@ For security, prefer supplying the agent secret via:
 Avoid passing the secret directly on the command line (`--agent-secret S...`) as it may be exposed in shell history or process listings. The file flag and environment variable prevent the secret from appearing in `ps` output or shell history.
 
 If using `--agent-secret` with a value, the secret is still accepted but less secure. The tool will accept it for backward compatibility, but users are strongly encouraged to use `AGENT_SECRET` or a file.
+
+Contract addresses (`C...`) or other non-secret-seed values are rejected deterministically before submission:
+
+```json
+{"outcome":"failed","reason":"--agent-secret must be a Stellar secret seed ('S...') or a path to a file containing one"}
+```
 
 ## AGENT_TX_DEBUG output
 

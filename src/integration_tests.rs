@@ -2848,6 +2848,32 @@ fn recipient_allowlist_blocked() {
         .expect_transfer(&recv, 5); // allowlisted recipient still fine
 }
 
+/// Issue #369: the recipient allowlist accepts any `Address`, including a
+/// contract address (the common case for paying a protocol/router). Pin the
+/// host-routed path for both admission and denial.
+#[test]
+fn recipient_allowlist_accepts_contract_address() {
+    let mut h = Harness::new();
+    let contract_recv = h.env.register(MockProtocol, ());
+    let other_contract = h.env.register(MockProtocol, ());
+    let mut p = h.base_policy();
+    p.recipients = soroban_sdk::vec![&h.env, contract_recv.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&contract_recv, 10);
+    assert!(
+        h.emitted_allowed_auth(),
+        "a contract address present in `recipients` must be admitted"
+    );
+
+    let reason = h.transfer_blocked_reason(&other_contract, 10);
+    assert!(
+        reason.contains("recipient_not_allowed"),
+        "a different contract address must be blocked with recipient_not_allowed, got: {reason}"
+    );
+}
+
 #[test]
 fn blocked_recipient_wins_over_escape_hatch() {
     let mut h = Harness::new();
@@ -3909,6 +3935,125 @@ fn wrong_signature_is_rejected_by_host_crypto() {
 
     // The registered agent still works afterwards.
     h.transfer(&recv, 5);
+}
+
+/// SPEC §10.1 / issue #576: a signed authorization binds to the full
+/// invocation; changing recipient, asset, amount, or function invalidates it.
+#[test]
+fn signed_auth_cannot_be_replayed_with_changed_invocation_fields() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.per_tx_cap = 100;
+    p.window_cap = 1_000;
+    p.recipients = soroban_sdk::vec![&h.env, recv.clone(), other.clone()];
+    // A second allowlisted asset so "changed asset" is still policy-admissible.
+    let other_asset = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &other_asset).initialize(&h.guard, &1_000_000_000);
+    p.assets = soroban_sdk::vec![&h.env, h.asset.clone(), other_asset.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    let root_a = h.transfer_invocation(&h.guard, &recv, 5);
+    let nonce = h.guard_nonce;
+    h.guard_nonce += 1;
+    let payload_a = h.payload(nonce, &root_a);
+    let sig_a = h.agent.sign(&payload_a).to_bytes();
+    let signature_expiration_ledger = h.signature_expiration_ledger();
+
+    let assert_replay_blocked =
+        |h: &Harness, label: &str, root_b: SorobanAuthorizedInvocation, invoke: &dyn Fn()| {
+            let entry = SorobanAuthorizationEntry {
+                credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                    address: xdr::ScAddress::from(&h.guard),
+                    nonce,
+                    signature_expiration_ledger,
+                    signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+                }),
+                root_invocation: root_b,
+            };
+            h.env.set_auths(&[entry]);
+            let err =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke)).expect_err(label);
+            let msg = panic_message(err.as_ref());
+            assert!(
+                msg.contains("failed ED25519 verification"),
+                "{label}: expected stable host signature-verification rejection, got: {msg}"
+            );
+        };
+
+    // Changed recipient.
+    let changed_recipient = h.transfer_invocation(&h.guard, &other, 5);
+    assert_ne!(payload_a, h.payload(nonce, &changed_recipient));
+    let h_ref = &h;
+    let recv_ref = other.clone();
+    assert_replay_blocked(&h, "changed recipient", changed_recipient, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed amount.
+    let changed_amount = h.transfer_invocation(&h.guard, &recv, 6);
+    assert_ne!(payload_a, h.payload(nonce, &changed_amount));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed amount", changed_amount, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &6);
+    });
+
+    // Changed asset (contract address in invocation).
+    let changed_asset = h.invocation(
+        &other_asset,
+        "transfer",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_asset));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    let other_asset_ref = other_asset.clone();
+    assert_replay_blocked(&h, "changed asset", changed_asset, &|| {
+        MockAssetClient::new(&h_ref.env, &other_asset_ref).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed function.
+    let changed_fn = h.invocation(
+        &h.asset,
+        "transfer_from",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_fn));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed function", changed_fn, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer_from(
+            &h_ref.guard,
+            &h_ref.guard,
+            &recv_ref,
+            &5,
+        );
+    });
+
+    // Control: original signed invocation still authorizes its own call.
+    let honest = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: xdr::ScAddress::from(&h.guard),
+            nonce,
+            signature_expiration_ledger,
+            signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+        }),
+        root_invocation: root_a,
+    };
+    h.env.set_auths(&[honest]);
+    MockAssetClient::new(&h.env, &h.asset).transfer(&h.guard, &recv, &5);
 }
 
 /// SPEC §10.1: a signature captured for tx A binds to A's host-computed
@@ -8429,4 +8574,169 @@ fn transfer_from_with_the_guard_as_spender_is_parsed_and_scored() {
     assert_eq!(result, Ok(()));
     assert_eq!(h.emitted_allowed_auth_count(), 1);
     assert_eq!(h.stored_window().unwrap().total, 5);
+}
+
+/// Issue #594: the topics the contract actually publishes for `auth_checked`
+/// must equal the topics pinned in `tests/fixtures/auth-checked-vocabulary.json`.
+/// `tests/auth_checked_vocabulary.rs` already checks the fixture against the
+/// `Error` enum; this closes the other half by driving real decisions and
+/// comparing the emitted event, so a misspelled event name, outcome
+/// (`allowed` / `blocked`) or reason symbol fails here even though the calls
+/// themselves still succeed.
+#[test]
+fn emitted_auth_checked_topics_match_vocabulary_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/auth-checked-vocabulary.json"
+    ))
+    .expect("vocabulary fixture is valid JSON");
+    let fixture_topics = |symbol: &str| -> std::vec::Vec<std::string::String> {
+        fixture["outcomes"]
+            .as_array()
+            .expect("outcomes array")
+            .iter()
+            .find(|outcome| outcome["symbol"] == symbol)
+            .unwrap_or_else(|| panic!("fixture has no outcome for `{symbol}`"))["topics"]
+            .as_array()
+            .expect("topics array")
+            .iter()
+            .map(|topic| topic.as_str().expect("topic string").into())
+            .collect()
+    };
+    let emitted_topics = |env: &Env| -> std::vec::Vec<ScVal> {
+        let all = env.events().all();
+        let events: std::vec::Vec<_> = all
+            .events()
+            .iter()
+            .filter_map(|event| {
+                let xdr::ContractEventBody::V0(v0) = &event.body;
+                (v0.topics.first() == Some(&symbol_val("event_auth_checked")))
+                    .then(|| v0.topics.to_vec())
+            })
+            .collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "exactly one auth_checked event per decision"
+        );
+        events.into_iter().next().unwrap()
+    };
+    let assert_matches = |env: &Env, symbol: &str| {
+        let expected: std::vec::Vec<ScVal> = fixture_topics(symbol)
+            .iter()
+            .map(|topic| symbol_val(topic))
+            .collect();
+        assert_eq!(
+            emitted_topics(env),
+            expected,
+            "emitted auth_checked topics for `{symbol}` drifted from the fixture"
+        );
+    };
+
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let recv = h.recv.clone();
+    let stranger = Address::generate(&h.env);
+    let other_asset = Address::generate(&h.env);
+
+    // No policy installed: default deny.
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "no_policy");
+
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 10;
+    h.install_policy(&policy);
+
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "allowed");
+
+    client.check_detailed(&h.asset, &recv, &11);
+    assert_matches(&h.env, "per_tx_cap_exceeded");
+
+    client.check_detailed(&h.asset, &stranger, &5);
+    assert_matches(&h.env, "recipient_not_allowed");
+
+    // A transfer on an asset outside the allowlist is an unknown contract;
+    // `asset_not_allowed` is the outcome for a listed asset that is paused.
+    client.check_detailed(&other_asset, &recv, &5);
+    assert_matches(&h.env, "unknown_contract");
+
+    policy.asset_caps = soroban_sdk::vec![
+        &h.env,
+        AssetCap {
+            asset: h.asset.clone(),
+            per_tx_cap: 0,
+            paused: true,
+        },
+    ];
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "asset_not_allowed");
+
+    policy.asset_caps = soroban_sdk::Vec::new(&h.env);
+    policy.paused = true;
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "paused");
+}
+
+#[test]
+fn heartbeat_freshness_boundaries_before_at_and_after_grace() {
+    let mut h = Harness::new();
+    h.set_time(1_000);
+    let mut p = h.base_policy();
+    p.dms_grace_secs = 60;
+    h.install_policy(&p);
+
+    // Before threshold: now - last_heartbeat = 59 <= 60 (fresh, allowed).
+    h.set_time(1_059);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_059, 1_119)));
+
+    // Exactly at threshold: now - last_heartbeat = 60 <= 60 (inclusive, allowed).
+    h.set_time(1_119);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_119, 1_179)));
+
+    // After threshold: now - last_heartbeat = 61 > 60 (stale, blocked).
+    h.set_time(1_180);
+    h.heartbeat_expect_blocked(GuardError::HeartbeatExpired);
+}
+
+#[test]
+fn admin_rotation_through_guarded_self_call_is_blocked() {
+    let mut h = Harness::new();
+    let policy = h.base_policy();
+    h.install_policy(&policy);
+    let rogue_admin = Address::generate(&h.env);
+    let root = h.propose_admin_invocation(&rogue_admin);
+    let context = soroban_sdk::auth::Context::Contract(soroban_sdk::auth::ContractContext {
+        contract: h.guard.clone(),
+        fn_name: Symbol::new(&h.env, "propose_admin_rotation"),
+        args: (rogue_admin.clone(),).into_val(&h.env),
+    });
+
+    let result = h.invoke_check_auth_context(&root, context);
+    assert_eq!(result, Err(Ok(GuardError::SelfFunctionNotAllowed)));
+
+    let (_, pending) = h.stored_admins();
+    assert!(pending.is_none());
+}
+
+#[test]
+fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
+    let mut h = Harness::new();
+    let unrelated_key = SigningKey::from_bytes(&[99u8; 32]);
+    let recv = h.recv.clone();
+
+    let res = h.invoke_check_auth_transfer(&h.guard.clone(), &unrelated_key, &recv, 50);
+    assert_eq!(
+        res,
+        Err(Err(InvokeError::Abort)),
+        "authorization signed by an unrelated key must abort in ed25519_verify"
+    );
+    assert_eq!(
+        h.emitted_allowed_auth_count(),
+        0,
+        "wrong-signer abort must not emit auth_checked or leak key material"
+    );
 }

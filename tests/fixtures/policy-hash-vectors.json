@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "description": "Expected policy_hash (hex SHA-256 of the canonical XDR) per policy file. Checked against the contract (tests/policy_hash_encoding.rs, src/policy_preset_tests.rs) and against `agent-tx policy-hash` (tools/agent-tx/src/policy.rs).",
+  "vectors": [
+    { "name": "full", "policy_file": "tests/fixtures/policy-hash-full.json", "policy_hash": "4be0a6bddb6506c82be62f09b4ae5e342cd20bcf00c68aac3ff66cf68ed226b5" },
+    { "name": "preset:day-trader-agent.json", "policy_file": "examples/policies/day-trader-agent.json", "policy_hash": "21dc1abe0752182ec781b491dfbf0c09cd7cfe276ae6b041cf12f35a22334425" },
+    { "name": "preset:max-security.json", "policy_file": "examples/policies/max-security.json", "policy_hash": "c726341791246c231e80e5d2b85849fbcd932ee04b8d2c232545577d5e9f1b7c" },
+    { "name": "preset:payments-bot.json", "policy_file": "examples/policies/payments-bot.json", "policy_hash": "e19280f3d9c6baf7464c3918b573c4d0da2d0bf0475b2db1bae8b950df592fca" },
+    { "name": "preset:watch-only-heartbeat.json", "policy_file": "examples/policies/watch-only-heartbeat.json", "policy_hash": "cb16dd15e62605e6d450478ec340d6909cf72dc4a65f7a8509f9a396633cb35e" }
+  ]
+}

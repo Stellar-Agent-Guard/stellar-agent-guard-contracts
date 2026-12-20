@@ -273,3 +273,62 @@ fn every_preset_file_installs_and_round_trips() {
         );
     }
 }
+
+/// Every preset's on-chain `policy_hash()` must equal the vector recorded in
+/// `tests/fixtures/policy-hash-vectors.json`, the same value `agent-tx
+/// policy-hash` prints for the file (pinned from the CLI side in
+/// `tools/agent-tx/src/policy.rs`). This is what lets a deployment reviewer
+/// compare the file they approved with the policy the contract will report.
+#[test]
+fn every_preset_policy_hash_matches_the_shared_cli_vector() {
+    let vectors: JsonValue = serde_json::from_str(
+        &fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/policy-hash-vectors.json"),
+        )
+        .expect("read policy-hash vectors"),
+    )
+    .expect("vectors are JSON");
+    let vectors = vectors["vectors"].as_array().expect("vectors array");
+
+    for (index, (name, raw)) in preset_files().into_iter().enumerate() {
+        let value: JsonValue = serde_json::from_str(&raw).expect("preset is JSON");
+        // `policy_config_from_json` leaves these fields at their neutral
+        // values; refuse to compare hashes if a preset sets them, or the
+        // contract-side value would silently describe a different policy.
+        assert_eq!(
+            value["protocol_calls_per_window"].as_u64(),
+            Some(0),
+            "{name}: extend policy_config_from_json before using protocol_calls_per_window"
+        );
+        for field in ["blocked_recipients", "asset_caps"] {
+            assert_eq!(
+                value[field].as_array().map(std::vec::Vec::len),
+                Some(0),
+                "{name}: extend policy_config_from_json before using {field}"
+            );
+        }
+
+        let PresetEnv { env, guard } = preset_env();
+        let client = PolicyEngineClient::new(&env, &guard);
+        client.set_policy(&policy_config_from_json(&env, &value, index + 1));
+        let mut hash = std::string::String::new();
+        for b in client.policy_hash().to_array() {
+            use core::fmt::Write;
+            write!(hash, "{b:02x}").expect("writing to a String cannot fail");
+        }
+
+        let vector_name = std::format!("preset:{name}");
+        let expected = vectors
+            .iter()
+            .find(|v| v["name"] == vector_name.as_str())
+            .unwrap_or_else(|| panic!("no vector `{vector_name}` in policy-hash-vectors.json"))
+            ["policy_hash"]
+            .as_str()
+            .expect("policy_hash string");
+        assert_eq!(
+            hash, expected,
+            "{name}: policy_hash drifted from the vector"
+        );
+    }
+}
