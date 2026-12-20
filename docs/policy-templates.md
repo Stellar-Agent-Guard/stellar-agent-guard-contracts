@@ -141,6 +141,40 @@ savings account an agent can top up but never meaningfully spend from.
   key, and freeze/unfreeze the account. Guard it like a key that can reconfigure the
   firewall — because that is what it is.
 
+## Check and fingerprint a policy before installing it
+
+Two offline `agent-tx` commands work on a policy file (no network, no keys):
+
+```bash
+# Catch mistakes: contract-invalid settings are errors, surprising ones are warnings.
+agent-tx policy-lint my-policy.json --guard C...GUARD
+
+# Print the canonical form and the hash the guard will report from policy_hash().
+agent-tx policy-hash my-policy.json
+```
+
+**`policy-lint`** reports each finding with a JSON-pointer field path, for example
+`error /recipients/1: is also in /blocked_recipients/0 ...` or
+`warning /dms_grace_secs: 0 disables the dead-man switch ...`. An *error* means the
+contract would reject the policy (`InvalidConfig`, SPEC §8); a *warning* is accepted by
+the contract but is probably not what you meant (an ignored allowlist, no spend cap, a
+disabled dead-man switch, a wildcard protocol, a paused policy). Pass `--guard` to also
+catch the guard's own address in a list. Exit code 1 means errors; `--deny-warnings`
+turns warnings into exit code 2 for CI. The lint does not replace the on-chain
+`validate_policy` read, which stays authoritative.
+
+**`policy-hash`** prints the canonical JSON (sorted keys, 128-bit caps as decimal
+strings, optional fields written out, no whitespace) and then `policy_hash: <hex>`. Files
+that differ only in formatting, key order or optional-field spelling print identical
+output. List order is significant and is preserved, because the contract hashes lists in
+the order given. The hash is the SHA-256 of the canonical XDR of the policy, i.e. the same
+value `policy_hash()` returns once the policy is installed, so a deployment reviewer can
+compare the approved file with the installed policy. `--json` adds the XDR hex.
+
+Both commands accept exactly the shape of
+[`policy.schema.json`](../policy.schema.json): all fifteen fields present, no unknown
+keys, addresses of the right kind.
+
 ## CI keeps these files honest
 
 `src/policy_preset_tests.rs` discovers every `*.json` file in
@@ -152,6 +186,12 @@ against [`policy.schema.json`](../policy.schema.json). If a preset stops parsing
 validating, or stops round-tripping, `cargo test` fails — preset rot cannot ship
 silently, and adding a file without validation is impossible because discovery is
 dynamic.
+
+`tests/fixtures/policy-hash-vectors.json` records the expected hash for every preset and
+for a policy that exercises every nested field. The contract tests
+(`src/policy_preset_tests.rs`, `tests/policy_hash_encoding.rs`) and the `agent-tx` tests
+(`tools/agent-tx/src/policy.rs`) both check against it, so the CLI and the contract
+cannot disagree on the hash without a failing test.
 
 ## See also
 
