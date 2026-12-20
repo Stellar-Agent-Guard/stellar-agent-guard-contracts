@@ -8864,3 +8864,82 @@ fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
         "wrong-signer abort must not emit auth_checked or leak key material"
     );
 }
+
+#[test]
+fn pause_and_resume_preserve_rolling_spend_history() {
+    // Issue #571: pause/resume does not clear accumulated spend. A `set_policy`
+    // edit preserves the rolling window and the dead-man clock (issue #289),
+    // and the dedicated pause()/resume() entry points flip the flag in place.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 10_000;
+    p.window_cap = 50;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 30); // window total 30
+
+    // Pause via admin set_policy (paused = true). The edit preserves the
+    // rolling window, so the 30 already spent remains counted.
+    let mut paused = p.clone();
+    paused.paused = true;
+    h.set_time(1_010);
+    h.env.mock_all_auths();
+    h.install_policy(&paused);
+
+    // While paused, even a small valid transfer is blocked.
+    h.set_time(1_500);
+    h.transfer_expect_blocked(&recv, 5);
+
+    // Resume via set_policy (paused = false). The window is still preserved:
+    // 30 + 20 == 50 is admitted, and the next transfer exceeds the cap.
+    let mut resumed = p.clone();
+    resumed.paused = false;
+    h.set_time(1_600);
+    h.env.mock_all_auths();
+    h.install_policy(&resumed);
+    h.transfer(&recv, 20);
+    assert!(h.emitted_allowed_auth());
+    h.transfer_expect_blocked(&recv, 10);
+}
+
+#[test]
+fn negative_and_zero_transfers_blocked_without_reducing_window() {
+    // Issue #573: zero/negative amounts are InvalidAmount at the host-routed
+    // auth path and cannot consume or reduce the rolling total.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 100;
+    p.window_cap = 100;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 40);
+
+    h.transfer_expect_blocked(&recv, 0);
+    h.transfer_expect_blocked(&recv, -1);
+    h.transfer_expect_blocked(&recv, i128::MIN);
+
+    // Full remaining headroom is still available: 40 + 60 == 100.
+    h.transfer(&recv, 60);
+    h.transfer_expect_blocked(&recv, 1);
+}
+
+#[test]
+fn long_inactive_interval_prunes_stale_entries_on_replay() {
+    // Issue #574: a long idle gap prunes the stale entry on the first transfer
+    // and the replay is admitted against a cheap, fresh ledger.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 86_400;
+    p.window_cap = 100;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 60);
+
+    // 30 days later: the t=1000 entry is long expired.
+    h.set_time(1_000 + 30 * 86_400);
+    h.transfer(&recv, 60); // admitted only if the stale 60 was pruned
+    h.transfer_expect_blocked(&recv, 50); // 60 + 50 > 100
+}
