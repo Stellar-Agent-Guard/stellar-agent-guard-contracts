@@ -113,7 +113,7 @@ Policy validation (`set_policy` → SPEC §8) is O(N) in the total number of lis
 | `recipients` + `blocked_recipients` | `MAX_RECIPIENT_ENTRIES` each | 256 each |
 | `asset_caps` | `MAX_ASSET_CAP_ENTRIES` | 256 |
 
-A maximum-bounds policy (all four lists at their limit, all caps set) validates with a predictable instruction count. The `benches/policy_deserialization.rs` benchmark measures this cost at minimum, typical, and maximum bounds and documents the result. Run it with:
+A maximum-bounds policy (all four lists at their limit, all caps set) validates with a predictable instruction count. These 256-entry bounds keep `set_policy` validation and on-chain storage reads well within Soroban's per-transaction CPU instruction and ledger-entry size budgets. If a deployment approaches any list limit, split the policy across multiple guard accounts (for example, one guard per asset class or workflow) or simplify the rule set (for example, using `allow_any_recipient: true` with a smaller `blocked_recipients` list instead of enumerating hundreds of allowed recipients). The `benches/policy_deserialization.rs` benchmark measures this cost at minimum, typical, and maximum bounds and documents the result. Run it with:
 
 ```
 cargo run --manifest-path benches/Cargo.toml --bin policy_deserialization

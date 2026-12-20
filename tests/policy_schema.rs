@@ -601,3 +601,126 @@ fn every_policy_field_has_a_valid_and_a_rejected_example() {
         }
     }
 }
+
+#[test]
+fn schema_max_items_match_contract_constants() {
+    let root = root();
+    let types_source = fs::read_to_string(root.join("src/types.rs")).expect("read src/types.rs");
+    // The caps are not re-exported from the crate root, so read the declared
+    // values from source; this keeps the public ABI surface unchanged.
+    let constant = |name: &str| -> u64 {
+        let prefix = format!("pub const {name}: usize = ");
+        types_source
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(prefix.as_str()))
+            .and_then(|rest| rest.trim_end_matches(';').trim().parse().ok())
+            .unwrap_or_else(|| panic!("cannot find `{prefix}<number>;` in src/types.rs"))
+    };
+    let max_policy_assets = constant("MAX_POLICY_ASSETS");
+    let max_policy_protocols = constant("MAX_POLICY_PROTOCOLS");
+    let max_recipient_entries = constant("MAX_RECIPIENT_ENTRIES");
+    let max_asset_cap_entries = constant("MAX_ASSET_CAP_ENTRIES");
+
+    let schema_json: Value = serde_json::from_slice(
+        &fs::read(root.join("policy.schema.json")).expect("read policy schema"),
+    )
+    .expect("parse policy schema");
+
+    assert_eq!(
+        schema_json["properties"]["assets"]["maxItems"].as_u64(),
+        Some(max_policy_assets),
+        "assets maxItems must match MAX_POLICY_ASSETS"
+    );
+    assert_eq!(
+        schema_json["properties"]["protocols"]["maxItems"].as_u64(),
+        Some(max_policy_protocols),
+        "protocols maxItems must match MAX_POLICY_PROTOCOLS"
+    );
+    assert_eq!(
+        schema_json["$defs"]["recipientList"]["maxItems"].as_u64(),
+        Some(max_recipient_entries),
+        "recipientList maxItems must match MAX_RECIPIENT_ENTRIES"
+    );
+    assert_eq!(
+        schema_json["properties"]["recipient_window_caps"]["maxItems"].as_u64(),
+        Some(max_recipient_entries),
+        "recipient_window_caps maxItems must match MAX_RECIPIENT_ENTRIES"
+    );
+    assert_eq!(
+        schema_json["properties"]["asset_caps"]["maxItems"].as_u64(),
+        Some(max_asset_cap_entries),
+        "asset_caps maxItems must match MAX_ASSET_CAP_ENTRIES"
+    );
+}
+
+#[test]
+fn schema_rejects_legacy_policy_missing_new_fields() {
+    let root = root();
+    let schema_json: Value = serde_json::from_slice(
+        &fs::read(root.join("policy.schema.json")).expect("read policy schema"),
+    )
+    .expect("parse policy schema");
+    let schema = jsonschema::validator_for(&schema_json).expect("compile policy schema");
+
+    let fixture: Value = serde_json::from_slice(
+        &fs::read(root.join("tests/fixtures/policy-config-migration.json"))
+            .expect("read policy-config-migration fixture"),
+    )
+    .expect("parse policy-config-migration fixture");
+    assert_eq!(fixture["absent_field_behavior"], "reject");
+    assert!(
+        !schema.is_valid(&fixture["legacy_policy"]),
+        "legacy policy missing newly added required fields must be rejected"
+    );
+}
+
+#[test]
+fn schema_rejects_unknown_top_level_and_nested_fields() {
+    let root = root();
+    let schema_json: Value = serde_json::from_slice(
+        &fs::read(root.join("policy.schema.json")).expect("read policy schema"),
+    )
+    .expect("parse policy schema");
+    let schema = jsonschema::validator_for(&schema_json).expect("compile policy schema");
+    let policy: Value = serde_json::from_slice(
+        &fs::read(root.join("tests/fixtures/policy-config-parity.json"))
+            .expect("read PolicyConfig parity vector"),
+    )
+    .expect("parse PolicyConfig parity vector");
+
+    let mut top_level = policy.clone();
+    top_level["unknown_top_level"] = serde_json::json!(true);
+    assert!(
+        !schema.is_valid(&top_level),
+        "unknown top-level field must be rejected"
+    );
+
+    let asset = policy["assets"][0].clone();
+    let mut nested_protocol = policy.clone();
+    nested_protocol["protocols"] = serde_json::json!([
+        {"contract": asset, "fns": null, "unknown_nested": true}
+    ]);
+    assert!(
+        !schema.is_valid(&nested_protocol),
+        "unknown nested field in protocolRule must be rejected"
+    );
+
+    let mut nested_asset_cap = policy.clone();
+    nested_asset_cap["asset_caps"] = serde_json::json!([
+        {"asset": asset, "per_tx_cap": "10", "unknown_nested": true}
+    ]);
+    assert!(
+        !schema.is_valid(&nested_asset_cap),
+        "unknown nested field in assetCap must be rejected"
+    );
+
+    let recipient = policy["recipients"][0].clone();
+    let mut nested_recipient_cap = policy;
+    nested_recipient_cap["recipient_window_caps"] = serde_json::json!([
+        {"recipient": recipient, "cap": "10", "unknown_nested": true}
+    ]);
+    assert!(
+        !schema.is_valid(&nested_recipient_cap),
+        "unknown nested field in recipientCap must be rejected"
+    );
+}
