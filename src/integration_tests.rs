@@ -2848,6 +2848,32 @@ fn recipient_allowlist_blocked() {
         .expect_transfer(&recv, 5); // allowlisted recipient still fine
 }
 
+/// Issue #369: the recipient allowlist accepts any `Address`, including a
+/// contract address (the common case for paying a protocol/router). Pin the
+/// host-routed path for both admission and denial.
+#[test]
+fn recipient_allowlist_accepts_contract_address() {
+    let mut h = Harness::new();
+    let contract_recv = h.env.register(MockProtocol, ());
+    let other_contract = h.env.register(MockProtocol, ());
+    let mut p = h.base_policy();
+    p.recipients = soroban_sdk::vec![&h.env, contract_recv.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&contract_recv, 10);
+    assert!(
+        h.emitted_allowed_auth(),
+        "a contract address present in `recipients` must be admitted"
+    );
+
+    let reason = h.transfer_blocked_reason(&other_contract, 10);
+    assert!(
+        reason.contains("recipient_not_allowed"),
+        "a different contract address must be blocked with recipient_not_allowed, got: {reason}"
+    );
+}
+
 #[test]
 fn blocked_recipient_wins_over_escape_hatch() {
     let mut h = Harness::new();
@@ -3909,6 +3935,125 @@ fn wrong_signature_is_rejected_by_host_crypto() {
 
     // The registered agent still works afterwards.
     h.transfer(&recv, 5);
+}
+
+/// SPEC §10.1 / issue #576: a signed authorization binds to the full
+/// invocation; changing recipient, asset, amount, or function invalidates it.
+#[test]
+fn signed_auth_cannot_be_replayed_with_changed_invocation_fields() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.per_tx_cap = 100;
+    p.window_cap = 1_000;
+    p.recipients = soroban_sdk::vec![&h.env, recv.clone(), other.clone()];
+    // A second allowlisted asset so "changed asset" is still policy-admissible.
+    let other_asset = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &other_asset).initialize(&h.guard, &1_000_000_000);
+    p.assets = soroban_sdk::vec![&h.env, h.asset.clone(), other_asset.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    let root_a = h.transfer_invocation(&h.guard, &recv, 5);
+    let nonce = h.guard_nonce;
+    h.guard_nonce += 1;
+    let payload_a = h.payload(nonce, &root_a);
+    let sig_a = h.agent.sign(&payload_a).to_bytes();
+    let signature_expiration_ledger = h.signature_expiration_ledger();
+
+    let assert_replay_blocked =
+        |h: &Harness, label: &str, root_b: SorobanAuthorizedInvocation, invoke: &dyn Fn()| {
+            let entry = SorobanAuthorizationEntry {
+                credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                    address: xdr::ScAddress::from(&h.guard),
+                    nonce,
+                    signature_expiration_ledger,
+                    signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+                }),
+                root_invocation: root_b,
+            };
+            h.env.set_auths(&[entry]);
+            let err =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke)).expect_err(label);
+            let msg = panic_message(err.as_ref());
+            assert!(
+                msg.contains("failed ED25519 verification"),
+                "{label}: expected stable host signature-verification rejection, got: {msg}"
+            );
+        };
+
+    // Changed recipient.
+    let changed_recipient = h.transfer_invocation(&h.guard, &other, 5);
+    assert_ne!(payload_a, h.payload(nonce, &changed_recipient));
+    let h_ref = &h;
+    let recv_ref = other.clone();
+    assert_replay_blocked(&h, "changed recipient", changed_recipient, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed amount.
+    let changed_amount = h.transfer_invocation(&h.guard, &recv, 6);
+    assert_ne!(payload_a, h.payload(nonce, &changed_amount));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed amount", changed_amount, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &6);
+    });
+
+    // Changed asset (contract address in invocation).
+    let changed_asset = h.invocation(
+        &other_asset,
+        "transfer",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_asset));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    let other_asset_ref = other_asset.clone();
+    assert_replay_blocked(&h, "changed asset", changed_asset, &|| {
+        MockAssetClient::new(&h_ref.env, &other_asset_ref).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed function.
+    let changed_fn = h.invocation(
+        &h.asset,
+        "transfer_from",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_fn));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed function", changed_fn, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer_from(
+            &h_ref.guard,
+            &h_ref.guard,
+            &recv_ref,
+            &5,
+        );
+    });
+
+    // Control: original signed invocation still authorizes its own call.
+    let honest = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: xdr::ScAddress::from(&h.guard),
+            nonce,
+            signature_expiration_ledger,
+            signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+        }),
+        root_invocation: root_a,
+    };
+    h.env.set_auths(&[honest]);
+    MockAssetClient::new(&h.env, &h.asset).transfer(&h.guard, &recv, &5);
 }
 
 /// SPEC §10.1: a signature captured for tx A binds to A's host-computed
