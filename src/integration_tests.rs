@@ -4271,6 +4271,43 @@ fn agent_signature_does_not_confer_admin_authority() {
 }
 
 #[test]
+fn initialize_rejects_all_zero_agent_pubkey() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let guard = env.register(PolicyEngine, ());
+    let admin = env.register(MockAdmin, ());
+
+    let err = try_contract_error(
+        PolicyEngineClient::new(&env, &guard)
+            .try_initialize(&admin, &BytesN::from_array(&env, &[0u8; 32])),
+    );
+    assert_eq!(err, GuardError::InvalidConfig);
+
+    // Rejection must not partially initialize the account.
+    let initialized: Option<bool> = env.as_contract(&guard, || {
+        env.storage().instance().get(&DataKey::Initialized)
+    });
+    assert_ne!(initialized, Some(true));
+}
+
+#[test]
+fn rotate_agent_key_rejects_all_zero_agent_pubkey() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    h.install_policy(&h.base_policy());
+    h.set_time(1_000);
+
+    let err = try_contract_error(
+        PolicyEngineClient::new(&h.env, &h.guard)
+            .try_rotate_agent_key(&BytesN::from_array(&h.env, &[0u8; 32])),
+    );
+    assert_eq!(err, GuardError::InvalidConfig);
+
+    // Failed rotation must not change the stored key; the original key still works.
+    h.transfer(&recv, 5);
+}
+
+#[test]
 fn rotate_agent_key_event_carries_old_and_new_fingerprints() {
     let h = Harness::new();
     let old_pk = h.agent.verifying_key().to_bytes();
