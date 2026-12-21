@@ -9204,8 +9204,8 @@ fn signer_rotation_custom_account_enforced_boundary_scenario() {
     // New signer immediately passes both heartbeat and transfer within preserved budget.
     h.agent = new_key;
     h.heartbeat();
-    assert_eq!(h.status().last_heartbeat, 1_020);
     assert_eq!(last_heartbeat_payload(&h.env), Some((1_020, 1_080)));
+    assert_eq!(h.status().last_heartbeat, 1_020);
 
     h.transfer(&recv, 25);
     assert_eq!(h.balance(&recv), 55);
