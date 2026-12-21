@@ -99,11 +99,11 @@ The full decision table from SPEC §4, evaluated against ledger time (which Soro
 | `PendingAdmin` | `Address` | instance | Proposed admin awaiting confirmation (absent = none pending) |
 | `AgentPubkey` | `BytesN<32>` | instance | Agent's Ed25519 public key |
 | `Policy` | `PolicyConfig` | persistent | Current policy (`None` = default-deny) |
-| `Window` | `WindowState` | persistent | Rolling spend ledger |
+| `Window` | `WindowState` | persistent | Rolling spend ledger: global, per-recipient and protocol-call entries in one value |
 | `LastHeartbeat` | `u64` | persistent | Unix seconds of last heartbeat (0 = never) |
 | `AdminFrozen` | `bool` | persistent | Admin-initiated freeze flag |
 
-Instance keys auto-refresh TTL on every invocation; persistent keys are extended to the maximum TTL on every write.
+Instance keys auto-refresh TTL on every invocation; persistent keys are extended to the maximum TTL on every write. `Window` is created empty on the first `set_policy`, rewritten on every admission or prune, and removed by `reset_window` and `revoke_policy`; see [Window storage key and lifecycle](rent-and-ttl.md#window-storage-key-and-lifecycle) for the full TTL lifecycle and size limits.
 
 ## Enforcement-Equivalent Upgrade Policy
 

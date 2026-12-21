@@ -162,6 +162,7 @@ Changes to the decision engine (`src/engine.rs`), the rolling window (`src/windo
 | Worst-case decision path (escape off, 2×256 recipient sweep) | ≤ 100 000 000 | `DECISION_PATH_CPU_BUDGET` in `benches/worst_case_decision_path.rs` |
 | Worst-case decision path (escape on, 1×256 sweep + window) | documented in bench output | same benchmark |
 | Maximum-bounds `validate_config` | documented in bench output | `benches/policy_deserialization.rs` |
+| Rolling-window entry shapes (896-entry on-chain worst case) | documented in [rent-and-ttl.md](docs/rent-and-ttl.md#compute-cost-by-entry-shape) | `benches/window_entry_shapes.rs` |
 
 The `engine::tests::worst_case_decision_path_measured_cost` unit test asserts the escape-off path stays under `DECISION_PATH_CPU_BUDGET`; CI fails it automatically. Policy-deserialization cost has no unit-test assertion today — the bench is the documented reference.
 
@@ -184,6 +185,9 @@ cargo run --manifest-path benches/Cargo.toml --bin policy_deserialization
 
 # Denial-path gas at each gate
 cargo run --manifest-path benches/Cargo.toml --bin denial_path_gas
+
+# Rolling-window cost by entry shape (clustered / sparse / maximum length)
+cargo run --manifest-path benches/Cargo.toml --bin window_entry_shapes
 ```
 
 Instruction counts come from the Soroban test environment's cost estimator. On-chain costs include host overhead not measured here; the budgets and thresholds are conservative enough to absorb that overhead while still surfacing significant regressions.

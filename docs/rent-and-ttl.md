@@ -19,12 +19,52 @@ Using the mainnet settings queried on 2026-09-29 (3,110,400 ledgers maximum TTL;
 | Window size | Approximate storage basis | Approximate rent for one maximum-TTL extension |
 |---|---:|---:|
 | 1 spend entry (smallest nonempty window) | ~128 bytes including key/entry overhead | ~0.32 XLM |
-| 8,192 spend entries (configured ceiling, theoretical) | ~416 KiB, using ~52 serialized bytes per entry | ~1,065 XLM |
+| 8,192 spend entries (configured ceiling, theoretical) | ~576 KiB, using ~72 serialized bytes per entry | ~1,475 XLM |
 | Largest entry Soroban can serialize | 64 KiB | ~163.84 XLM |
 
-The 8,192-entry figure is a cost-model extrapolation, not a claim that one Soroban value can hold that many entries. Contract-data ledger entries have a 64 KiB serialized size limit, so an actual `Window` reaches that limit well before the configured entry ceiling; the exact usable count depends on XDR overhead. Keep the operational window bounded well below both limits. The max-TTL estimate is for extending the full remaining lifetime from near expiry; if a write only adds `L` ledgers, scale the rent component by `L / 3,110,400`. Each extension also has a TTL-entry write fee, and live rates may differ. For transaction-specific fees, simulate with the intended footprint and payer.
+The 8,192-entry figure is a cost-model extrapolation, not a claim that one Soroban value can hold that many entries. Contract-data ledger entries have a 64 KiB serialized size limit, so an actual `Window` reaches that limit well before the configured entry ceiling: at ~72 serialized bytes per distinct-second entry the usable count is about **910 global entries** (fewer when per-recipient or protocol-call ledgers share the value). The test `full_window_exceeds_host_entry_size_limit` pins that figure. Keep the operational window bounded well below both limits. The max-TTL estimate is for extending the full remaining lifetime from near expiry; if a write only adds `L` ledgers, scale the rent component by `L / 3,110,400`. Each extension also has a TTL-entry write fee, and live rates may differ. For transaction-specific fees, simulate with the intended footprint and payer.
 
 The entry-count cap is still useful as a defensive bound: it prevents unbounded growth in contract logic and makes the rent exposure finite. Same-second spends coalesce, and when the cap is exceeded, the oldest two entries merge forward (conservative accounting); see [SPEC §3.1](../SPEC.md#31-the-window-is-genuinely-rolling--not-a-fixed-bucket). Submitting a successful read call can incur rent when it refreshes TTL; RPC simulations (`send=no`) do not persist the TTL update.
+
+## Window storage key and lifecycle
+
+All rolling-window state lives under **one** persistent key, `DataKey::Window`, holding a single `WindowState` value. There are no per-entry or per-recipient keys:
+
+| `WindowState` field | Holds | Bounded by |
+|---|---|---|
+| `entries` | Global rolling ledger (`SpendEntry { ts, amount }`, oldest first) | `MAX_WINDOW_ENTRIES` (8,192) in code; ~910 in practice (64 KiB entry limit) |
+| `recipients` | Per-recipient ledgers, only for recipients with a `recipient_window_caps` override | `MAX_RECIPIENT_ENTRIES` recipients, each ledger bounded as above |
+| `protocol_call_entries` | Protocol-call rate-limit counter | `MAX_WINDOW_ENTRIES` |
+| `total` | Cached total for observability only; recomputed from `entries` on every load | — |
+
+Because the whole ledger is one value, every admitted write rewrites (and pays rent and write fees for) the full serialized window, and the window's size is the sum of all three ledgers.
+
+| Event | Effect on `Window` | TTL after |
+|---|---|---|
+| First `set_policy` | Created empty | Extended to `max_ttl()` |
+| Later `set_policy` / `increase_window_cap` | Untouched (spend stays counted) | Unchanged |
+| Admitted transfer or protocol call | Rewritten with the new entry | Extended to `max_ttl()` |
+| Authorization that only prunes expired entries | Rewritten without them | Extended to `max_ttl()` |
+| Read (`check`, `check_detailed`, `status`, a denied auth) | Not modified | Refreshed to `max_ttl()` only if below `max_ttl() / 2` |
+| `reset_window` | **Removed** (recreated lazily by the next admitted spend) | — |
+| `revoke_policy` | **Removed** together with `Policy` | — |
+| No activity | Ages until archived; restored intact on the next access | Counts down to 0 |
+
+**Inactive policies leave state behind** until archival: expired spend entries are only pruned on access, so an idle account keeps its last `Window` value (and its rent) until TTL runs out. To reclaim it explicitly, call `reset_window` (keeps the policy) or `revoke_policy` (removes both). Removal does not refund rent already paid. `window_key_lifecycle_create_extend_refresh_and_remove` in `src/integration_tests.rs` covers every row above that the test host can observe; archival and restoration are covered by `archived_policy_window_and_heartbeat_restore_without_resetting_limits`.
+
+### Compute cost by entry shape
+
+Measured by `cargo run --manifest-path benches/Cargo.toml --bin window_entry_shapes` (issue #569): load + re-sum, `decide`, and serialize for one admitted transfer, in the Soroban test environment.
+
+| Scenario | Entries before → after | CPU instructions | Memory bytes | % of 100M CPU budget |
+|---|---:|---:|---:|---:|
+| `empty` | 0 → 1 | 18,875 | 1,549 | 0.02 % |
+| `clustered_recent_896` | 896 → 897 | 5,228,954 | 6,732,301 | 5.23 % |
+| `sparse_partly_expired_896` | 896 → 786 | 5,683,832 | 7,487,989 | 5.68 % |
+| `sparse_all_live_896` | 896 → 897 | 5,228,954 | 6,732,301 | 5.23 % |
+| `max_length_merge_theoretical` | 8,192 → 8,192 | 167,193,258 | 539,887,541 | 167.19 % |
+
+Cost is linear in the number of persisted entries; time spacing matters only through how many entries prune drops (the expired prefix adds ~9 %). A window that fits on-chain (≤ ~910 entries) stays near 5–6 % of the CPU budget. The `MAX_WINDOW_ENTRIES` row would exceed both the CPU budget and the entry-size limit, so it is unreachable on a real network; there the authorization fails closed. Deployment guidance: keep `window_secs` × the agent's peak distinct-second spend rate well under ~900 entries, or the account will stop admitting spends until entries expire or the admin calls `reset_window`.
 
 ## What to monitor
 

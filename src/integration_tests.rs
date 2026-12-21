@@ -8980,3 +8980,352 @@ fn long_inactive_interval_prunes_stale_entries_on_replay() {
     h.transfer(&recv, 60); // admitted only if the stale 60 was pruned
     h.transfer_expect_blocked(&recv, 50); // 60 + 50 > 100
 }
+
+// ── Issue #568: maximum window-entry eviction, host-routed ───────────────
+//
+// SPEC §3.1 eviction rule: when an admission would push the global ledger past
+// `MAX_WINDOW_ENTRIES`, the two OLDEST entries merge forward into one entry at
+// the NEWER of their two timestamps. The merged amount expires later than its
+// older half truly should — an over-count, never an under-count — so future
+// cap calculations can only become stricter. These tests drive that through
+// a real `__check_auth` (no blanket auth mocking for the transfer).
+
+/// Seed `DataKey::Window` with `MAX_WINDOW_ENTRIES` 1-unit entries at
+/// consecutive seconds `start..start + MAX_WINDOW_ENTRIES`.
+fn seed_full_window(h: &Harness, start: u64) {
+    let mut entries = soroban_sdk::Vec::new(&h.env);
+    for i in 0..u64::from(crate::types::MAX_WINDOW_ENTRIES) {
+        entries.push_back(crate::types::SpendEntry {
+            ts: start + i,
+            amount: 1,
+        });
+    }
+    let state = WindowState {
+        total: i128::from(crate::types::MAX_WINDOW_ENTRIES),
+        entries,
+        recipients: soroban_sdk::Vec::new(&h.env),
+        protocol_call_entries: soroban_sdk::Vec::new(&h.env),
+    };
+    h.env.as_contract(&h.guard, || {
+        h.env.storage().persistent().set(&DataKey::Window, &state);
+    });
+}
+
+fn stored_window(h: &Harness) -> WindowState {
+    h.env.as_contract(&h.guard, || {
+        h.env
+            .storage()
+            .persistent()
+            .get::<_, WindowState>(&DataKey::Window)
+            .expect("window persisted")
+    })
+}
+
+fn remaining_window(h: &Harness, amount: i128) -> (CheckResult, Option<i128>) {
+    let recv = h.recv.clone();
+    let detail = h.env.as_contract(&h.guard, || {
+        PolicyEngine::check_detailed(h.env.clone(), h.asset.clone(), recv, amount)
+    });
+    (detail.result, detail.remaining_window)
+}
+
+#[test]
+fn full_window_evicts_oldest_entry_by_merging_forward_and_keeps_cap_strict() {
+    let mut h = Harness::new();
+    // Host limitation (deterministic fallback, documented in
+    // docs/rent-and-ttl.md): a full 8,192-entry `Window` serializes to ~576 KiB,
+    // above Soroban's 64 KiB contract-data entry limit, and its CPU cost exceeds
+    // the per-invocation budget (`benches/window_entry_shapes.rs`, issue #569).
+    // Lift both limits here so the test exercises the eviction rule itself; the
+    // companion test below proves that with real limits the guard fails closed.
+    h.env.cost_estimate().budget().reset_unlimited();
+    h.env.cost_estimate().disable_resource_limits();
+    let max = i128::from(crate::types::MAX_WINDOW_ENTRIES);
+    let start = 1_000u64;
+    let now = start + u64::from(crate::types::MAX_WINDOW_ENTRIES);
+
+    let mut policy = h.base_policy();
+    policy.window_secs = 86_400;
+    policy.window_cap = max + 5;
+    h.set_time(start);
+    h.install_policy(&policy);
+    seed_full_window(&h, start);
+
+    // Pre-condition: the ledger is exactly at the bound and every entry is live.
+    h.set_time(now);
+    let before = stored_window(&h);
+    assert_eq!(before.entries.len(), crate::types::MAX_WINDOW_ENTRIES);
+    assert_eq!(remaining_window(&h, 1).1, Some(5));
+
+    // A new distinct-second transfer arrives through the host auth path.
+    let recv = h.recv.clone();
+    h.transfer(&recv, 1);
+
+    // Eviction rule: the two oldest entries (start, start+1) merged forward.
+    let after = stored_window(&h);
+    assert_eq!(
+        after.entries.len(),
+        crate::types::MAX_WINDOW_ENTRIES,
+        "the ledger must stay at the bound after eviction"
+    );
+    let head = after.entries.first().unwrap();
+    assert_eq!(head.ts, start + 1, "merged entry keeps the NEWER timestamp");
+    assert_eq!(head.amount, 2, "merged entry carries both amounts");
+    assert_eq!(after.entries.get(1).unwrap().ts, start + 2);
+    let tail = after.entries.last().unwrap();
+    assert_eq!(
+        (tail.ts, tail.amount),
+        (now, 1),
+        "the new spend is appended"
+    );
+
+    // Post-eviction sum: nothing was dropped, only merged.
+    let sum: i128 = after.entries.iter().map(|e| e.amount).sum();
+    assert_eq!(sum, max + 1);
+    assert_eq!(after.total, max + 1);
+
+    // Next decision: 4 units of headroom remain; 4 is admitted, 5 is not.
+    assert_eq!(remaining_window(&h, 4), (CheckResult::Allowed, Some(4)));
+    assert_eq!(
+        remaining_window(&h, 5).0,
+        CheckResult::Blocked(Symbol::new(&h.env, "window_cap_exceeded"))
+    );
+
+    // Conservative expiry: at the second the evicted `start` entry would have
+    // expired on its own, the merged entry is still live (over-count), so the
+    // headroom has NOT grown.
+    h.set_time(start + 86_400);
+    assert_eq!(remaining_window(&h, 1).1, Some(4));
+    // One second later the merged entry (both amounts) and the `start + 1`
+    // entry's true expiry coincide: 2 units leave the window together.
+    h.set_time(start + 1 + 86_400);
+    assert_eq!(remaining_window(&h, 1).1, Some(6));
+}
+
+#[test]
+fn full_window_same_second_spend_coalesces_without_eviction() {
+    let mut h = Harness::new();
+    h.env.cost_estimate().budget().reset_unlimited();
+    h.env.cost_estimate().disable_resource_limits();
+    let max = i128::from(crate::types::MAX_WINDOW_ENTRIES);
+    let start = 1_000u64;
+    let last_ts = start + u64::from(crate::types::MAX_WINDOW_ENTRIES) - 1;
+
+    let mut policy = h.base_policy();
+    policy.window_cap = max + 5;
+    h.set_time(start);
+    h.install_policy(&policy);
+    seed_full_window(&h, start);
+
+    // Same second as the trailing entry: coalesces, so no eviction happens.
+    h.set_time(last_ts);
+    let recv = h.recv.clone();
+    h.transfer(&recv, 3);
+
+    let after = stored_window(&h);
+    assert_eq!(after.entries.len(), crate::types::MAX_WINDOW_ENTRIES);
+    let head = after.entries.first().unwrap();
+    assert_eq!((head.ts, head.amount), (start, 1), "oldest entry untouched");
+    let tail = after.entries.last().unwrap();
+    assert_eq!((tail.ts, tail.amount), (last_ts, 4));
+    assert_eq!(after.total, max + 3);
+    assert_eq!(remaining_window(&h, 2), (CheckResult::Allowed, Some(2)));
+}
+
+/// Deterministic fallback for the host limitation above: a window at the
+/// code-level bound serializes past Soroban's 64 KiB contract-data entry limit,
+/// so on a real network the host rejects the write-back and the authorization
+/// fails closed (no funds move). The test pins the size so a change to
+/// `SpendEntry` or `MAX_WINDOW_ENTRIES` that alters this is caught.
+#[test]
+fn full_window_exceeds_host_entry_size_limit() {
+    use soroban_sdk::xdr::ToXdr as _;
+    const HOST_MAX_CONTRACT_DATA_ENTRY_BYTES: u32 = 65_536;
+    let h = Harness::new();
+    h.env.cost_estimate().budget().reset_unlimited();
+    h.env.cost_estimate().disable_resource_limits();
+    h.install_policy(&h.base_policy());
+    seed_full_window(&h, 1_000);
+    let state = stored_window(&h);
+    let full = state.clone().to_xdr(&h.env).len();
+    let per_entry = full / crate::types::MAX_WINDOW_ENTRIES;
+    assert!(
+        full > HOST_MAX_CONTRACT_DATA_ENTRY_BYTES,
+        "a full window ({full} bytes) is expected to exceed the host entry limit"
+    );
+    // The practical ceiling is ~910 entries of distinct seconds (72 bytes
+    // each), far below MAX_WINDOW_ENTRIES; docs/rent-and-ttl.md quotes it.
+    let practical = HOST_MAX_CONTRACT_DATA_ENTRY_BYTES / per_entry;
+    assert!(
+        (800..1_100).contains(&practical),
+        "practical ceiling moved: {practical} entries at {per_entry} bytes/entry"
+    );
+}
+
+// ── Issue #570: Window storage key and TTL lifecycle ─────────────────────
+//
+// `DataKey::Window` is the only window-related storage key: the global
+// ledger, every per-recipient ledger and the protocol-call counter all live in
+// the one `WindowState` value. Lifecycle (docs/rent-and-ttl.md):
+// created/extended to max TTL by an admitted write, refreshed by a read below
+// half-life, and removed by `reset_window` / `revoke_policy`.
+
+fn window_ttl(h: &Harness) -> Option<u32> {
+    h.env.as_contract(&h.guard, || {
+        let persistent = h.env.storage().persistent();
+        persistent
+            .has(&DataKey::Window)
+            .then(|| persistent.get_ttl(&DataKey::Window))
+    })
+}
+
+#[test]
+fn window_key_lifecycle_create_extend_refresh_and_remove() {
+    let mut h = Harness::with_short_persistent_ttl();
+    let recv = h.recv.clone();
+    let mut policy = h.base_policy();
+    policy.window_cap = 1_000;
+    h.set_time(1_000);
+    h.install_policy(&policy);
+
+    // First install writes an empty window at the maximum TTL.
+    assert_eq!(window_ttl(&h), Some(10));
+    assert!(stored_window(&h).entries.is_empty());
+
+    // An admitted transfer rewrites it and extends to the maximum TTL.
+    let seq0 = h.env.ledger().sequence();
+    h.env.ledger().set_sequence_number(seq0 + 2);
+    h.transfer(&recv, 10);
+    assert_eq!(window_ttl(&h), Some(10));
+    assert_eq!(stored_window(&h).total, 10);
+
+    // Above half-life, a read does not pay for an extension...
+    let seq = h.env.ledger().sequence();
+    h.env.ledger().set_sequence_number(seq + 3);
+    let _ = remaining_window(&h, 1);
+    assert_eq!(window_ttl(&h), Some(7));
+    // ...below half-life, a read refreshes it to the maximum.
+    h.env.ledger().set_sequence_number(seq + 6);
+    let _ = remaining_window(&h, 1);
+    assert_eq!(window_ttl(&h), Some(10));
+
+    // A later admitted write re-extends to the maximum.
+    h.env.ledger().set_sequence_number(seq + 9);
+    h.set_time(1_010);
+    h.transfer(&recv, 10);
+    assert_eq!(window_ttl(&h), Some(10));
+
+    // `reset_window` reclaims the key entirely (no empty value left behind).
+    h.env.mock_all_auths();
+    PolicyEngineClient::new(&h.env, &h.guard).reset_window();
+    assert_eq!(window_ttl(&h), None);
+
+    // A new spend recreates it lazily; `revoke_policy` removes it again.
+    h.set_time(1_020);
+    h.transfer(&recv, 10);
+    assert_eq!(window_ttl(&h), Some(10));
+    h.env.mock_all_auths();
+    h.revoke_policy();
+    assert_eq!(window_ttl(&h), None);
+}
+
+// ── Issue #575: host-routed nested invocation authorization ──────────────
+//
+// `__check_auth` reached through a nested contract call
+// (`MockNestedRouter::route` -> `MockAsset::transfer`), with the auth tree
+// installed via `Harness::enforce` — never `mock_all_auths` — so the Soroban
+// host decides which contexts reach the guard. Both outcomes are asserted at
+// the boundary where funds move: balances and the persisted window.
+
+#[test]
+fn nested_invocation_allow_moves_funds_and_records_window() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    let mut policy = policy_allowing_router(&h, &router);
+    policy.per_tx_cap = 50;
+    policy.window_cap = 100;
+    h.set_time(1_000);
+    h.install_policy(&policy);
+
+    let recv = h.recv.clone();
+    let guard_before = h.balance(&h.guard);
+    let recv_before = h.balance(&recv);
+
+    let root = nested_route_invocation(&h, &router, &recv, 40);
+    let entry = h.guard_entry(&root);
+    h.enforce(entry);
+    MockNestedRouterClient::new(&h.env, &router).route(&h.guard, &h.asset, &recv, &40);
+
+    assert_eq!(h.emitted_allowed_auth_count(), 2, "route + nested transfer");
+    assert_eq!(h.balance(&h.guard), guard_before - 40);
+    assert_eq!(h.balance(&recv), recv_before + 40);
+    // The nested transfer was admitted to the rolling window.
+    assert_eq!(stored_window(&h).total, 40);
+    assert_eq!(remaining_window(&h, 1).1, Some(60));
+}
+
+#[test]
+fn nested_invocation_deny_over_cap_leaves_funds_and_window_untouched() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    let mut policy = policy_allowing_router(&h, &router);
+    policy.per_tx_cap = 50;
+    policy.window_cap = 100;
+    h.set_time(1_000);
+    h.install_policy(&policy);
+
+    let recv = h.recv.clone();
+    let guard_before = h.balance(&h.guard);
+    let recv_before = h.balance(&recv);
+
+    // Outer protocol call is allowlisted; the nested transfer exceeds the
+    // per-tx cap, so the whole authorization is rejected.
+    let root = nested_route_invocation(&h, &router, &recv, 60);
+    let entry = h.guard_entry(&root);
+    h.enforce(entry);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router).route(&h.guard, &h.asset, &recv, &60);
+    }));
+    let log = match res {
+        Err(payload) => panic_message(payload.as_ref()),
+        Ok(()) => panic!("a nested transfer above per_tx_cap must be blocked"),
+    };
+    assert!(
+        log.contains("per_tx_cap_exceeded"),
+        "nested context must be judged against the per-tx cap, host log: {log}"
+    );
+    assert_eq!(h.balance(&h.guard), guard_before, "no funds may move");
+    assert_eq!(h.balance(&recv), recv_before);
+    let window = stored_window(&h);
+    assert!(
+        window.entries.is_empty(),
+        "a denied nested call admits nothing"
+    );
+    assert_eq!(window.total, 0);
+}
+
+#[test]
+fn nested_invocation_deny_when_outer_protocol_not_allowlisted() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    // Base policy: the nested transfer itself would be allowed, but the outer
+    // router is not on the protocol allowlist.
+    h.set_time(1_000);
+    h.install_policy(&h.base_policy());
+
+    let recv = h.recv.clone();
+    let guard_before = h.balance(&h.guard);
+
+    let root = nested_route_invocation(&h, &router, &recv, 10);
+    let entry = h.guard_entry(&root);
+    h.enforce(entry);
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router).route(&h.guard, &h.asset, &recv, &10);
+    }));
+    assert!(
+        res.is_err(),
+        "an allowed nested transfer must not launder a non-allowlisted outer call"
+    );
+    assert_eq!(h.balance(&h.guard), guard_before);
+    assert!(stored_window(&h).entries.is_empty());
+}
