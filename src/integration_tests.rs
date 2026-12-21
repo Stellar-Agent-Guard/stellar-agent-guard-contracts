@@ -9395,3 +9395,223 @@ fn signer_rotation_custom_account_enforced_boundary_scenario() {
     assert_eq!(h.balance(&recv), 55);
     assert_eq!(h.status().window_remaining, Some(45));
 }
+
+fn build_combined_footprint_policy(env: &Env, per_list: usize) -> PolicyConfig {
+    let mut assets = soroban_sdk::Vec::new(env);
+    let mut asset_caps = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        let asset = Address::generate(env);
+        assets.push_back(asset.clone());
+        asset_caps.push_back(AssetCap {
+            asset,
+            per_tx_cap: 1_000,
+            paused: false,
+        });
+    }
+
+    let mut protocols = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        protocols.push_back(ProtocolRule {
+            contract: Address::generate(env),
+            fns: None,
+            paused: false,
+        });
+    }
+
+    let mut recipients = soroban_sdk::Vec::new(env);
+    let mut blocked_recipients = soroban_sdk::Vec::new(env);
+    let mut recipient_window_caps = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        let recip = Address::generate(env);
+        recipients.push_back(recip.clone());
+        blocked_recipients.push_back(Address::generate(env));
+        recipient_window_caps.push_back(RecipientCap {
+            recipient: recip,
+            cap: 10_000,
+        });
+    }
+
+    PolicyConfig {
+        per_tx_cap: 1_000,
+        window_secs: 86_400,
+        window_cap: 10_000,
+        assets,
+        protocols,
+        recipients,
+        recipient_window_caps,
+        blocked_recipients,
+        asset_caps,
+        allow_any_recipient: false,
+        active_from: 0,
+        active_until: 0,
+        paused: false,
+        dms_grace_secs: 3_600,
+        protocol_calls_per_window: 100,
+    }
+}
+
+#[derive(Debug)]
+struct FootprintMeters {
+    instructions: i64,
+    mem_bytes: i64,
+    write_bytes: i32,
+    memory_read_entries: i32,
+    disk_read_entries: i32,
+    write_entries: i32,
+}
+
+fn invoke_transfer_auth_resources(
+    h: &mut Harness,
+    asset: &Address,
+    recipient: &Address,
+    amount: i128,
+) -> (Result<(), Result<GuardError, InvokeError>>, FootprintMeters) {
+    let guard = h.guard.clone();
+    let args_std = std::vec![
+        guard.clone().into_val(&h.env),
+        recipient.clone().into_val(&h.env),
+        amount.into_val(&h.env),
+    ];
+    let root = h.invocation(asset, "transfer", args_std);
+    let ctx = Context::Contract(ContractContext {
+        contract: asset.clone(),
+        fn_name: Symbol::new(&h.env, "transfer"),
+        args: vec![
+            &h.env,
+            guard.into_val(&h.env),
+            recipient.clone().into_val(&h.env),
+            amount.into_val(&h.env),
+        ],
+    });
+    let outcome = h.invoke_check_auth_context(&root, ctx);
+    let res = h
+        .env
+        .host()
+        .get_detailed_last_invocation_resources()
+        .expect("__check_auth invocation is metered")
+        .resources;
+    (
+        outcome,
+        FootprintMeters {
+            instructions: res.instructions,
+            mem_bytes: res.mem_bytes,
+            write_bytes: res.write_bytes,
+            memory_read_entries: res.memory_read_entries,
+            disk_read_entries: res.disk_read_entries,
+            write_entries: res.write_entries,
+        },
+    )
+}
+
+#[test]
+fn worst_case_policy_footprint_stays_within_soroban_limits() {
+    // Issue #556: measure and assert the maximum supported combined policy
+    // footprint in a host-routed `__check_auth` test.
+    //
+    // Each individual list is capped at 256 (`MAX_POLICY_ASSETS`,
+    // `MAX_POLICY_PROTOCOLS`, `MAX_RECIPIENT_ENTRIES`, `MAX_ASSET_CAP_ENTRIES`),
+    // which fits Soroban limits when 1-2 lists are full. However, filling all
+    // six lists simultaneously to 256 (1,536 entries) serializes to a
+    // 119,404-byte `ContractData` entry, exceeding Soroban's 65,536-byte
+    // persistent entry limit and the 100M CPU `set_policy` budget.
+    //
+    // At 128 entries per list across all 6 lists simultaneously (768 total
+    // entries), both `set_policy` (87.57M CPU, 60,528 write bytes) and
+    // host-routed `__check_auth` (~2.15M CPU) stay within Soroban limits.
+    const SOROBAN_CPU_LIMIT: i64 = 100_000_000;
+    const SOROBAN_MEM_LIMIT: i64 = 41_943_040; // 40 MiB
+    const SOROBAN_ENTRY_BYTES_LIMIT: i32 = 65_536; // 64 KiB
+    const MAX_COMBINED_ENTRIES_PER_LIST: usize = 128;
+
+    let mut h = Harness::new();
+    h.set_time(1_000);
+    let max_policy = build_combined_footprint_policy(&h.env, MAX_COMBINED_ENTRIES_PER_LIST);
+    let last_asset = max_policy.assets.last().expect("128 assets present");
+    let last_recip = max_policy
+        .recipients
+        .last()
+        .expect("128 recipients present");
+
+    h.install_policy(&max_policy);
+    let install_res = h
+        .env
+        .host()
+        .get_detailed_last_invocation_resources()
+        .expect("set_policy invocation is metered")
+        .resources;
+    std::println!(
+        "max_policy_footprint set_policy (N={MAX_COMBINED_ENTRIES_PER_LIST}): instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        install_res.instructions,
+        install_res.mem_bytes,
+        install_res.write_bytes,
+        install_res.memory_read_entries,
+        install_res.disk_read_entries,
+        install_res.write_entries,
+    );
+    assert_eq!(
+        PolicyEngineClient::new(&h.env, &h.guard).policy(),
+        Some(max_policy)
+    );
+
+    // Target the last asset and last recipient so every list scan reaches the end.
+    let (allow_outcome, allow_res) =
+        invoke_transfer_auth_resources(&mut h, &last_asset, &last_recip, 100);
+    assert_eq!(
+        allow_outcome,
+        Ok(()),
+        "maximum policy must admit valid transfer"
+    );
+
+    // Denied path: unlisted recipient sweeps full blocked_recipients and recipients.
+    let stranger = Address::generate(&h.env);
+    let (deny_outcome, deny_res) =
+        invoke_transfer_auth_resources(&mut h, &last_asset, &stranger, 100);
+    assert_eq!(
+        deny_outcome,
+        Err(Ok(GuardError::RecipientNotAllowed)),
+        "unlisted recipient must be denied under maximum policy"
+    );
+
+    std::println!(
+        "max_policy_footprint set_policy: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        install_res.instructions,
+        install_res.mem_bytes,
+        install_res.write_bytes,
+        install_res.memory_read_entries,
+        install_res.disk_read_entries,
+        install_res.write_entries,
+    );
+    std::println!(
+        "max_policy_footprint check_auth_allow: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        allow_res.instructions,
+        allow_res.mem_bytes,
+        allow_res.write_bytes,
+        allow_res.memory_read_entries,
+        allow_res.disk_read_entries,
+        allow_res.write_entries,
+    );
+    std::println!(
+        "max_policy_footprint check_auth_deny: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        deny_res.instructions,
+        deny_res.mem_bytes,
+        deny_res.write_bytes,
+        deny_res.memory_read_entries,
+        deny_res.disk_read_entries,
+        deny_res.write_entries,
+    );
+
+    assert!(
+        install_res.instructions <= SOROBAN_CPU_LIMIT
+            && install_res.mem_bytes <= SOROBAN_MEM_LIMIT
+            && install_res.write_bytes <= SOROBAN_ENTRY_BYTES_LIMIT,
+        "set_policy at maximum supported combined footprint exceeded Soroban limits: {install_res:?}"
+    );
+    assert!(
+        allow_res.instructions <= SOROBAN_CPU_LIMIT && allow_res.mem_bytes <= SOROBAN_MEM_LIMIT,
+        "__check_auth allow at maximum supported combined footprint exceeded Soroban limits: {allow_res:?}"
+    );
+    assert!(
+        deny_res.instructions <= SOROBAN_CPU_LIMIT && deny_res.mem_bytes <= SOROBAN_MEM_LIMIT,
+        "__check_auth deny at maximum supported combined footprint exceeded Soroban limits: {deny_res:?}"
+    );
+}
