@@ -12,7 +12,7 @@ use crate::{PolicyEngine, PolicyEngineClient};
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use soroban_sdk::auth::{
-    ContractContext, ContractExecutable, Context, CreateContractHostFnContext,
+    Context, ContractContext, ContractExecutable, CreateContractHostFnContext,
     CustomAccountInterface,
 };
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
@@ -946,7 +946,11 @@ fn assert_auth_checked_shape(
     expected: &ExpectedAuthEvent<'_>,
 ) {
     let xdr::ContractEventBody::V0(v0) = &event.body;
-    assert_eq!(v0.topics.len(), 3, "event_auth_checked must have 3 topics: name, outcome, reason");
+    assert_eq!(
+        v0.topics.len(),
+        3,
+        "event_auth_checked must have 3 topics: name, outcome, reason"
+    );
     assert_eq!(v0.topics[0], event_name("event_auth_checked"));
     assert_eq!(v0.topics[1], event_name(expected.outcome));
     assert_eq!(v0.topics[2], event_name(expected.reason));
@@ -1078,7 +1082,14 @@ fn mixed_sub_invocation_batch_emits_independent_auth_events_without_persisting_w
     assert_auth_checked_shape(
         &auth_events[2],
         &h.env,
-        &exp("blocked", "recipient_not_allowed", Some(&asset), Some("transfer"), 2, 1),
+        &exp(
+            "blocked",
+            "recipient_not_allowed",
+            Some(&asset),
+            Some("transfer"),
+            2,
+            1,
+        ),
     );
 
     let reverse_contexts = vec![
@@ -1094,7 +1105,14 @@ fn mixed_sub_invocation_batch_emits_independent_auth_events_without_persisting_w
     assert_auth_checked_shape(
         &reverse_events[0],
         &h.env,
-        &exp("blocked", "recipient_not_allowed", Some(&asset), Some("transfer"), 0, 1),
+        &exp(
+            "blocked",
+            "recipient_not_allowed",
+            Some(&asset),
+            Some("transfer"),
+            0,
+            1,
+        ),
     );
     assert_auth_checked_shape(
         &reverse_events[1],
@@ -1166,7 +1184,14 @@ fn assert_pre_init_and_no_policy(
     assert_auth_checked_shape(
         &pre_events[0],
         &uninit_env,
-        &exp("blocked", "not_initialized", Some(&u_asset), Some("transfer"), 0, 0),
+        &exp(
+            "blocked",
+            "not_initialized",
+            Some(&u_asset),
+            Some("transfer"),
+            0,
+            0,
+        ),
     );
 
     assert_single_auth_outcome(
@@ -1195,7 +1220,14 @@ fn assert_account_gates(
         fixture,
         transfer_ctx(&h.env, &h.guard, asset, recv, 10),
         Some(Error::AdminFrozen),
-        &exp("blocked", "admin_frozen", Some(asset), Some("transfer"), 0, 1),
+        &exp(
+            "blocked",
+            "admin_frozen",
+            Some(asset),
+            Some("transfer"),
+            0,
+            1,
+        ),
         b"frozen",
     );
     h.unfreeze();
@@ -1206,7 +1238,14 @@ fn assert_account_gates(
         fixture,
         transfer_ctx(&h.env, &h.guard, asset, recv, 10),
         Some(Error::HeartbeatExpired),
-        &exp("blocked", "heartbeat_expired", Some(asset), Some("transfer"), 0, 1),
+        &exp(
+            "blocked",
+            "heartbeat_expired",
+            Some(asset),
+            Some("transfer"),
+            0,
+            1,
+        ),
         b"dms",
     );
     h.env.ledger().set_timestamp(1_000);
@@ -1231,7 +1270,14 @@ fn assert_account_gates(
         fixture,
         transfer_ctx(&h.env, &h.guard, asset, recv, 10),
         Some(Error::OutsideActiveWindow),
-        &exp("blocked", "outside_active_window", Some(asset), Some("transfer"), 0, 3),
+        &exp(
+            "blocked",
+            "outside_active_window",
+            Some(asset),
+            Some("transfer"),
+            0,
+            3,
+        ),
         b"outside-window",
     );
 }
@@ -1256,7 +1302,14 @@ fn assert_self_and_transfer_events(
         (
             contract_ctx(&h.env, g, "set_policy"),
             Some(Error::SelfFunctionNotAllowed),
-            exp("blocked", "self_function_not_allowed", Some(g), Some("set_policy"), 0, 3),
+            exp(
+            "blocked",
+            "self_function_not_allowed",
+            Some(g),
+            Some("set_policy"),
+            0,
+            3,
+        ),
             b"self-deny".as_slice(),
         ),
         (
@@ -1319,25 +1372,53 @@ fn assert_protocol_and_host_events(
         (
             contract_ctx(&h.env, protocol, "swap"),
             Some(Error::ProtocolCallRateExceeded),
-            exp("blocked", "protocol_call_rate_exceeded", Some(protocol), Some("swap"), 0, 3),
+            exp(
+            "blocked",
+            "protocol_call_rate_exceeded",
+            Some(protocol),
+            Some("swap"),
+            0,
+            3,
+        ),
             b"proto-rate".as_slice(),
         ),
         (
             contract_ctx(&h.env, protocol, "withdraw"),
             Some(Error::FunctionNotAllowed),
-            exp("blocked", "function_not_allowed", Some(protocol), Some("withdraw"), 0, 3),
+            exp(
+            "blocked",
+            "function_not_allowed",
+            Some(protocol),
+            Some("withdraw"),
+            0,
+            3,
+        ),
             b"proto-fn".as_slice(),
         ),
         (
             contract_ctx(&h.env, asset, "approve"),
             Some(Error::AssetFnNotAllowed),
-            exp("blocked", "asset_fn_not_allowed", Some(asset), Some("approve"), 0, 3),
+            exp(
+            "blocked",
+            "asset_fn_not_allowed",
+            Some(asset),
+            Some("approve"),
+            0,
+            3,
+        ),
             b"asset-fn".as_slice(),
         ),
         (
             contract_ctx(&h.env, unknown, "ping"),
             Some(Error::UnknownContract),
-            exp("blocked", "unknown_contract", Some(unknown), Some("ping"), 0, 3),
+            exp(
+            "blocked",
+            "unknown_contract",
+            Some(unknown),
+            Some("ping"),
+            0,
+            3,
+        ),
             b"unknown-contract".as_slice(),
         ),
         (
@@ -1417,7 +1498,7 @@ fn auth_checked_event_matrix_covers_every_decision_table_outcome() {
         Err(Error::TooManyAuthContexts)
     );
     let batch_events = events_named(&h.env, "event_auth_checked");
-    assert_eq!(batch_events.len(), usize::try_from(MAX_AUTH_CONTEXTS).expect("fits") + 1);
+    assert_eq!(batch_events.len(), MAX_AUTH_CONTEXTS + 1);
     assert_auth_checked_shape(
         &batch_events[0],
         &h.env,
@@ -1445,12 +1526,22 @@ fn malformed_policy_config_emits_no_auth_or_policy_events() {
     bad_cfg.window_secs = 60;
     bad_cfg.window_cap = 100;
 
-    assert!(matches!(client.dry_run_set_policy(&bad_cfg), ValidationOutcome::Invalid(_)));
+    assert!(matches!(
+        client.dry_run_set_policy(&bad_cfg),
+        ValidationOutcome::Invalid(_)
+    ));
     assert!(h.env.events().all().events().is_empty());
-    assert!(matches!(client.validate_policy(&bad_cfg), ValidationOutcome::Invalid(_)));
+    assert!(matches!(
+        client.validate_policy(&bad_cfg),
+        ValidationOutcome::Invalid(_)
+    ));
     assert!(h.env.events().all().events().is_empty());
 
-    let root = h.invocation(&h.guard, "set_policy", std::vec![bad_cfg.clone().into_val(&h.env)]);
+    let root = h.invocation(
+        &h.guard,
+        "set_policy",
+        std::vec![bad_cfg.clone().into_val(&h.env)],
+    );
     let entry = h.admin_entry(&root);
     h.enforce(entry);
     let set_err = client.try_set_policy(&bad_cfg);
@@ -1534,8 +1625,8 @@ fn malformed_invocation_and_pre_decision_auth_event_contract() {
     let wrong_key = SigningKey::from_bytes(&[42u8; 32]);
     let payload_bytes = [7u8; 32];
     let payload = BytesN::from_array(&h.env, &payload_bytes);
-    let sig: Val = BytesN::from_array(&h.env, &wrong_key.sign(&payload_bytes).to_bytes())
-        .into_val(&h.env);
+    let sig: Val =
+        BytesN::from_array(&h.env, &wrong_key.sign(&payload_bytes).to_bytes()).into_val(&h.env);
     let valid_ctx = transfer_ctx(&h.env, &h.guard, &asset, &recv, 10);
     let bad_sig_res = h.env.try_invoke_contract_check_auth::<Error>(
         &h.guard,
