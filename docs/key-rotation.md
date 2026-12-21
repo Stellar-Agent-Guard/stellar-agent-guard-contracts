@@ -359,6 +359,11 @@ event), but treat the policy as hostile until re-attested:
   reversal used by the incident variant
 - [heartbeat](functions/heartbeat.md) — proving the new key through the
   real `__check_auth` path
+- `signer_rotation_custom_account_enforced_boundary_scenario`
+  (`src/integration_tests.rs`) and
+  [`tests/fixtures/signer_rotation_boundary.json`](../tests/fixtures/signer_rotation_boundary.json)
+  (indexed in [`tests/fixtures/index.json`](../tests/fixtures/index.json)) —
+  host-routed enforcing-auth integration evidence around the rotation boundary
 - [Dead-Man Switch](concepts/dead-man-switch.md) — why `unfreeze` restarts
   the clock
 - [Agent runtime loop](../examples/agent-loop.md) — heartbeat cadence and

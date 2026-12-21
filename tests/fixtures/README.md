@@ -547,5 +547,6 @@ deterministic host-environment replays and indexed under `deterministic_fixtures
 | `window_long_gap_replay.json` | #574 | First transfer after a 30-day idle gap prunes the stale entry and is admitted as a fresh single-entry ledger | Allowed, then cap binds |
 | `window_pause_resume.json` | #571 | Pause and resume preserve accumulated spend; the cap still binds after resume | Blocked while paused, then Allowed/Blocked |
 | `window_malformed_amounts.json` | #573 | Zero, negative, and undecodable amounts are blocked and never reduce the rolling total | Blocked |
+| `signer_rotation_boundary.json` | #580 | Enforcing-auth custom-account signer rotation boundary: old key traps, new key heartbeats and spends within preserved window | Allowed / Trap / Allowed |
 
 The existing five live testnet scenarios above are unchanged.
