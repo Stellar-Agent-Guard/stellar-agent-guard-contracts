@@ -441,6 +441,9 @@ alternatives, and the conditions that would reopen it are recorded in
 Implementation (exact, lazy, bounded):
 
 - Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity).
+  The ordering is a named invariant (`assert_sorted_entries` in `src/window.rs`): entries must
+  be oldest-first with non-decreasing `ts`. The check runs in tests and debug builds only and is
+  excluded from release hot-path cost.
 - On every evaluation: the global and per-recipient spend ledgers bulk-prune their expired
   prefix using binary search over the timestamp-sorted entries to find the first live entry,
   dropping the prefix in O(log n) time instead of sequential O(k) pops. Expiry is tested as
@@ -453,6 +456,11 @@ Implementation (exact, lazy, bounded):
   background writes; the O(expired) pruning cost amortizes over accesses.
 - A new spend coalesces into the trailing entry when it shares the same second
   (`entries.last().ts == now`), so dense bursts in one second stay one entry.
+- **Non-positive amounts:** only amounts `> 0` are ever admitted. Zero, negative, or
+  undecodable transfer amounts are rejected (`InvalidAmount` for `amount <= 0`,
+  `UnknownContract` when decoding fails) and can never reduce or consume the rolling total.
+  The load path also drops non-positive persisted entries so corrupted history cannot lower
+  the recomputed total.
 - **Boundedness backstop:** `MAX_WINDOW_ENTRIES = 8192`. If a write would exceed it, the two
   oldest entries are merged into one whose `ts` is the **newer** of the two and whose `amount`
   is the sum. Merging forward over-counts (the older amount then expires later than it truly
@@ -514,9 +522,10 @@ Suppose a policy lists two SAC assets `[AssetA, AssetB]` with `window_cap = 100`
 
 This keeps the window invariant (§3.1) unchanged: the global `total` is still the sum of all admitted asset spends in the window across all listed assets, and admission requires `total + amount <= window_cap`.
 
-**Invariant (window):** for every authorization decision, the global `total` after any admission equals the
-sum of `entries[i].amount` over global entries whose addition-form predicate `ts + window_secs > now`
-holds — the exact predicate `prune` applies, never the subtraction form `ts > now - window_secs` — and a
+**Invariants (window):** entries are sorted oldest-first by non-decreasing `ts`; every entry has
+`amount > 0`; cached `total` equals the sum of entry amounts; for every authorization decision,
+the global `total` after any admission equals the sum of `entries[i].amount` over global entries
+whose addition-form predicate `ts + window_secs > now` holds — the exact predicate `prune` applies, never the subtraction form `ts > now - window_secs` — and a
 new asset transfer is admitted only if the running total (plus amounts already staged in the same
 request) ≤ the effective cap for that transfer. Per-recipient overrides maintain the same invariant in their own
 `RecipientWindowState`; recipients without an override use the global cap. Both the global cap
@@ -1228,7 +1237,11 @@ A transfer whose `asset` has an `asset_caps` entry with `paused: true` is blocke
    `RecipientBlocked`. The denylist wins over both the allowlist and
    `allow_any_recipient`.
 3. **Recipient allowlist:** if `allow_any_recipient == false`, `recipient ∈ policy.recipients`
-   or block `RecipientNotAllowed`.
+   or block `RecipientNotAllowed`. `recipients` holds any `Address` — a classic `G...`
+   account or a contract `C...` address (paying a contract/router is the common agent case). A
+   contract recipient is admitted or blocked by this rule like any other; enforcement still ends
+   at this SAC transfer boundary (an admitted contract may move the funds onward under its own
+   logic, see §2).
 4. **Per-tx cap:** resolve the effective per-tx cap for the transfer's asset — the matching
    `asset_caps` entry's `per_tx_cap` when non-zero, otherwise the global `per_tx_cap`. If the
    effective cap is non-zero, `amount <= effective_per_tx_cap` or block `PerTxCapExceeded`.
@@ -1379,14 +1392,14 @@ and that rent-bearing effect is not a policy change. `A` = instance storage, `P`
 
 | Entry point | Auth required | Keys read | Keys written | Events emitted | Failure on rejection | README | GitBook |
 |---|---|---|---|---|---|---|---|
-| `initialize(admin, agent_pubkey)` | `admin` | A: `Initialized` | A: `Admin`, `AgentPubkey`, `PolicyVersion`, `Initialized`; P: `AdminFrozen`, `LastHeartbeat` | `initialized` | `AlreadyInitialized` (#2); a bad/missing admin auth is a `require_auth` host trap, not a contract error | [§initialize](README.md#initialize) | [initialize](docs/functions/initialize.md) |
+| `initialize(admin, agent_pubkey)` | `admin` | A: `Initialized` | A: `Admin`, `AgentPubkey`, `PolicyVersion`, `Initialized`; P: `AdminFrozen`, `LastHeartbeat` | `initialized` | `AlreadyInitialized` (#2); `InvalidConfig` (#4) on an all-zero agent key; a bad/missing admin auth is a `require_auth` host trap, not a contract error | [§initialize](README.md#initialize) | [initialize](docs/functions/initialize.md) |
 | `set_policy(config)` | `Admin` | A: `Admin`; P: `Policy`, `PolicyRevision` | P: `Policy`, `PolicyRevision`; on first install also `Window` (empty) and `LastHeartbeat` | `policy_set`; plus `policy_no_recipient` when the installed policy permits no recipient (§8) | `NotInitialized` (#3) pre-init; `InvalidConfig` (#4) on any §8 rule, policy left unchanged | [§set_policy](README.md#set_policy) | [set_policy](docs/functions/set-policy.md) |
 | `reset_window()` | `Admin` | A: `Admin` | P: `Window` (removed) | `window_reset` | `NotInitialized` (#3); idempotent otherwise | [§reset_window](README.md#reset_window) | [set_policy §reset_window](docs/functions/set-policy.md#reset_window--the-explicit-reset) |
 | `increase_window_cap(new_cap)` | `Admin` | A: `Admin`; P: `Policy`, `Window`, `PolicyRevision` | P: `Policy`, `PolicyRevision` | `window_cap_increased` | `NotInitialized` (#3), `NoPolicy` (#12) with no policy installed, `InvalidConfig` (#4) when not an increase, below the live total, or §8-invalid | [§increase_window_cap](README.md#increase_window_cap) | — (SPEC §3.1 is the reference; no GitBook page yet) |
 | `add_recipient(recipient)` | `Admin` | A: `Admin`; P: `Policy`, `PolicyRevision` | P: `Policy`, `PolicyRevision` | `policy_set` | `NotInitialized` (#3), `NoPolicy` (#12), `InvalidConfig` (#4) on any §8 rule, policy left unchanged | — (SPEC §7 is the reference) | [set_policy](docs/functions/set-policy.md) |
 | `remove_recipient(recipient)` | `Admin` | A: `Admin`; P: `Policy`, `PolicyRevision` | P: `Policy`, `PolicyRevision` (only when present) | `policy_set` (only when removed) | `NotInitialized` (#3), `NoPolicy` (#12), `InvalidConfig` (#4) on any §8 rule, policy left unchanged | — (SPEC §7 is the reference) | [set_policy](docs/functions/set-policy.md) |
 | `revoke_policy()` | `Admin` | A: `Admin`; P: `PolicyRevision` | P: `Policy`, `Window` (removed), `PolicyRevision` | `policy_revoked` | `NotInitialized` (#3) | [§revoke_policy](README.md#revoke_policy) | [set_policy](docs/functions/set-policy.md) |
-| `rotate_agent_key(new_pubkey)` | `Admin` | A: `Admin`, `AgentPubkey` | A: `AgentPubkey` | `agent_rotated` | `NotInitialized` (#3) | [§rotate_agent_key](README.md#rotate_agent_key) | [key rotation](docs/key-rotation.md) |
+| `rotate_agent_key(new_pubkey)` | `Admin` | A: `Admin`, `AgentPubkey` | A: `AgentPubkey` | `agent_rotated` | `NotInitialized` (#3); `InvalidConfig` (#4) on an all-zero agent key | [§rotate_agent_key](README.md#rotate_agent_key) | [key rotation](docs/key-rotation.md) |
 | `propose_admin_rotation(new_admin)` | `Admin` | A: `Admin` | A: `PendingAdmin` | `admin_rotation_proposed` | `NotInitialized` (#3); `InvalidConfig` (#4) when proposing the current admin | [§propose_admin_rotation](README.md#propose_admin_rotation--confirm_admin_rotation--cancel_admin_rotation) | [admin rotation](docs/functions/admin-rotation.md) |
 | `confirm_admin_rotation()` | `PendingAdmin` (the proposed address) | A: `Admin`, `PendingAdmin` | A: `Admin`, `PendingAdmin` (removed) | `admin_rotated` | `NotInitialized` (#3), `NoPendingAdmin` (#6) | [§confirm_admin_rotation](README.md#propose_admin_rotation--confirm_admin_rotation--cancel_admin_rotation) | [admin rotation](docs/functions/admin-rotation.md) |
 | `cancel_admin_rotation()` | `Admin` | A: `Admin`, `PendingAdmin` | A: `PendingAdmin` (removed) | `admin_rotation_cancelled` | `NotInitialized` (#3), `NoPendingAdmin` (#6) | [§cancel_admin_rotation](README.md#propose_admin_rotation--confirm_admin_rotation--cancel_admin_rotation) | [admin rotation](docs/functions/admin-rotation.md) |
@@ -1413,9 +1426,11 @@ and that rent-bearing effect is not a policy change. `A` = instance storage, `P`
 ```rust
 // ── Lifecycle ─────────────────────────────────────────────────────────────
 pub fn initialize(env: Env, admin: Address, agent_pubkey: BytesN<32>)
-    // require_auth(admin). Exactly once (AlreadyInitialized otherwise). Stores
-    // Admin, AgentPubkey, and PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no
-    // policy yet -> account is default-deny until set_policy.
+    // require_auth(admin). Exactly once (AlreadyInitialized otherwise).
+    // Rejects an all-zero agent_pubkey with InvalidConfig (#4) (no Ed25519
+    // signature can verify against it). Stores Admin, AgentPubkey, and
+    // PolicyVersion = POLICY_FORMAT_VERSION (§7.4); no policy yet -> account
+    // is default-deny until set_policy.
 
 ### 7.1 Error code ↔ CheckResult variant ↔ reason symbol mapping
 
@@ -1503,10 +1518,11 @@ pub fn remove_recipient(env: Env, recipient: Address)
 pub fn revoke_policy(env: Env)
     // require_auth(Admin). Removes Policy and Window -> default-deny immediately.
 pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>)
-    // require_auth(Admin). Re-binds AgentPubkey. Admin never gains fund-moving
-    // power; it can only replace the key the account will authenticate. For the
-    // operational recovery runbook (lost/compromised keys and DMS unfreeze
-    // interaction), see docs/key-rotation.md.
+    // require_auth(Admin). Rejects an all-zero new_pubkey with InvalidConfig
+    // (#4) (no Ed25519 signature can verify against it). Re-binds AgentPubkey.
+    // Admin never gains fund-moving power; it can only replace the key the
+    // account will authenticate. For the operational recovery runbook
+    // (lost/compromised keys and DMS unfreeze interaction), see docs/key-rotation.md.
 pub fn propose_admin_rotation(env: Env, new_admin: Address)
     // require_auth(Admin). Stores PendingAdmin; the current admin stays
     // authoritative until confirmation. Self-proposal -> InvalidConfig.
@@ -1993,6 +2009,7 @@ entire validation surface at a glance (issue #353).
 | `recipient_window_caps[i].cap < 0` | **Rejected** — `InvalidConfig` / `RecipientCapSign` | `src/lib.rs` (`first_failing_recipient_cap_rule`) | `validate_policy_reports_recipient_cap_sign`, `invalid_recipient_window_cap_rejected` (`src/integration_tests.rs`) |
 | `recipient_window_caps[i].cap > 0 && window_secs == 0` | **Rejected** — `InvalidConfig` / `WindowRequiresWidth` | `src/lib.rs` (`first_failing_recipient_cap_rule`) | `validate_policy_reports_window_requires_width`, `invalid_recipient_window_cap_rejected` (`src/integration_tests.rs`) |
 | `asset_caps[i].per_tx_cap < 0` | **Rejected** — `InvalidConfig` / `AmountSign` | `src/lib.rs` (`first_failing_asset_cap_rule`) | `invalid_negative_per_asset_cap_rejected` (`src/integration_tests.rs`) |
+| Agent public key is all-zero (`[0u8; 32]`) passed to `initialize` or `rotate_agent_key` | **Rejected** — `InvalidConfig` (no Ed25519 signature can verify against the zero key; prevents a permanently un-authorizable account) | `src/lib.rs` (`initialize`, `rotate_agent_key`) | `initialize_rejects_all_zero_agent_pubkey`, `rotate_agent_key_rejects_all_zero_agent_pubkey` (`src/integration_tests.rs`) |
 | `asset_caps[i].asset` absent from `assets` | **Rejected** — `InvalidConfig` / `AssetCapUnknownAsset` (never silently ignored) | `src/lib.rs` (`first_failing_asset_cap_rule`) | `invalid_unknown_asset_override_rejected` (`src/integration_tests.rs`) |
 | Duplicate `asset` within `asset_caps` | **Rejected** — `InvalidConfig` / `DuplicateAssetCap` | `src/lib.rs` (`first_failing_asset_cap_rule`) | `invalid_duplicate_per_asset_cap_rejected` (`src/integration_tests.rs`) |
 | Non-empty intersection between `recipients` and `blocked_recipients` | **Rejected** — `InvalidConfig` / `RecipientAllowAndBlocked` | `src/lib.rs` (`first_failing_rule`) | `validate_policy_reports_recipient_allow_and_blocked`, `blocked_recipients_contradiction_rejected_at_set_policy` (`src/integration_tests.rs`) |
@@ -2014,6 +2031,7 @@ entire validation surface at a glance (issue #353).
 - **Cap ordering (`per_tx_cap <= window_cap`, issue #33):** if `per_tx_cap > window_cap` when both are nonzero, every transfer above `window_cap` is double-rejected and transfers between the two values pass per-tx only to fail on window — an operator error caught at install time. Disabled caps (`0`) skip this check; equal caps are allowed.
 - **Duration upper bounds (issue #34):** `window_secs` and `dms_grace_secs` are `u64`, so a seconds/milliseconds mix-up (e.g. a 90-day window passed as `7_776_000_000` ms) or `u64::MAX` would silently disable pruning (unbounded storage growth) or disable the dead-man switch (§5). Capping both at `315_360_000` s (86_400 × 3_650 ≈ 10 years) catches accidental units while affecting no realistic policy; `0` remains legal (feature disabled).
 - **Self-address rejection:** `env.current_contract_address()` is known at deployment (pre-`initialize`), and `set_policy` only runs post-initialize. Self-calls are governed by the fixed §6.1 rule rather than `assets`/`protocols`, a self-recipient is a no-op loop signaling a mis-pasted address, and self-entries in `recipient_window_caps`/`asset_caps` cannot be meaningful overrides.
+- **All-zero agent key (issue #310):** `initialize` and `rotate_agent_key` reject a 32-byte-all-zero `agent_pubkey` with `InvalidConfig`. The key is otherwise opaque to the contract (the only consumer is `ed25519_verify`), but the zero point can never satisfy an Ed25519 signature, so accepting it would brick the account into a permanent, unrecoverable denial of service. Rejecting at the write boundary turns that into a fail-closed, non-destructive argument error; non-zero keys (including valid-but-wrong ones) remain the operator's responsibility.
 - **Cardinality bounds:** list bounds (`256` entries each) are checked before content and duplicate scans so validation work, authorization scans, and per-recipient storage stay strictly bounded.
 - **Empty `recipients` without the escape hatch — warn, do not reject (issue #351):** an empty
   allowlist with `allow_any_recipient == false` can never admit a transfer, which is safe but

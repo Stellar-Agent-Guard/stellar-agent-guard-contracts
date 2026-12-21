@@ -1,0 +1,60 @@
+{
+  "id": "window_malformed_amounts",
+  "issue": 573,
+  "kind": "deterministic-replay",
+  "description": "Zero, negative, and undecodable transfer amounts have stable default-deny outcomes and never reduce an existing rolling total.",
+  "policy": {
+    "window_secs": 100,
+    "window_cap": 100,
+    "per_tx_cap": 0,
+    "paused": false
+  },
+  "before": {
+    "now": 1000,
+    "total": 40,
+    "entries": [
+      { "ts": 1000, "amount": 40 }
+    ]
+  },
+  "steps": [
+    {
+      "action": "transfer",
+      "amount": 0,
+      "at": 1000,
+      "decision": "Blocked",
+      "reason": "invalid_amount",
+      "ledger_after": { "total": 40, "entries": [{ "ts": 1000, "amount": 40 }] }
+    },
+    {
+      "action": "transfer",
+      "amount": -1,
+      "at": 1000,
+      "decision": "Blocked",
+      "reason": "invalid_amount",
+      "ledger_after": { "total": 40, "entries": [{ "ts": 1000, "amount": 40 }] }
+    },
+    {
+      "action": "transfer",
+      "amount": "-170141183460469231731687303715884105728",
+      "at": 1000,
+      "decision": "Blocked",
+      "reason": "invalid_amount",
+      "ledger_after": { "total": 40, "entries": [{ "ts": 1000, "amount": 40 }] }
+    },
+    {
+      "action": "transfer",
+      "amount_encoding": "symbol:not_an_i128",
+      "at": 1000,
+      "decision": "Blocked",
+      "reason": "unknown_contract",
+      "ledger_after": { "total": 40, "entries": [{ "ts": 1000, "amount": 40 }] }
+    },
+    {
+      "action": "transfer",
+      "amount": 60,
+      "at": 1000,
+      "decision": "Allowed",
+      "ledger_after": { "total": 100, "entries": [{ "ts": 1000, "amount": 100 }] }
+    }
+  ]
+}

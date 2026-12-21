@@ -1,0 +1,171 @@
+{
+  "description": "One valid and one rejected example for every policy field (issue #588). tests/policy_schema.rs validates each example against policy.schema.json, and fails if a schema field has no example. docs/policy-templates.md renders the same examples.",
+  "fields": {
+    "per_tx_cap": {
+      "valid": "500",
+      "invalid": "-5",
+      "why_rejected": "Caps are non-negative decimal strings; a minus sign does not match the pattern."
+    },
+    "window_secs": {
+      "valid": 3600,
+      "invalid": -1,
+      "why_rejected": "Window length is an unsigned integer; negative values are below the minimum."
+    },
+    "window_cap": {
+      "valid": "150",
+      "invalid": "1.5",
+      "why_rejected": "Caps are whole-number decimal strings; fractions are rejected."
+    },
+    "assets": {
+      "valid": [
+        "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"
+      ],
+      "invalid": [
+        "not-a-contract"
+      ],
+      "why_rejected": "Every asset must be a contract StrKey (C...)."
+    },
+    "protocols": {
+      "valid": [
+        {
+          "contract": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7",
+          "fns": [
+            "swap"
+          ],
+          "paused": false
+        }
+      ],
+      "invalid": [
+        {
+          "contract": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"
+        }
+      ],
+      "why_rejected": "A protocol rule needs a contract StrKey (C...), not an account address (G...)."
+    },
+    "recipients": {
+      "valid": [
+        "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"
+      ],
+      "invalid": [
+        "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"
+      ],
+      "why_rejected": "Recipients are account StrKeys (G...); a contract address is rejected."
+    },
+    "recipient_window_caps": {
+      "valid": [
+        {
+          "recipient": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX",
+          "cap": "10"
+        }
+      ],
+      "invalid": [
+        {
+          "recipient": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"
+        }
+      ],
+      "why_rejected": "Each entry needs both `recipient` and `cap`."
+    },
+    "blocked_recipients": {
+      "valid": [
+        "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"
+      ],
+      "invalid": [
+        "not-an-account"
+      ],
+      "why_rejected": "Blocked recipients are account StrKeys (G...)."
+    },
+    "asset_caps": {
+      "valid": [
+        {
+          "asset": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7",
+          "per_tx_cap": "10",
+          "paused": false
+        }
+      ],
+      "invalid": [
+        {
+          "asset": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"
+        }
+      ],
+      "why_rejected": "Each entry needs both `asset` and `per_tx_cap`."
+    },
+    "allow_any_recipient": {
+      "valid": true,
+      "invalid": "yes",
+      "why_rejected": "Must be a JSON boolean, not a string."
+    },
+    "active_from": {
+      "valid": 1700000000,
+      "invalid": -1,
+      "why_rejected": "Activation start is an unsigned Unix timestamp; negative values are rejected."
+    },
+    "active_until": {
+      "valid": 1800000000,
+      "invalid": "tomorrow",
+      "why_rejected": "Activation end is an unsigned Unix timestamp (0 means unrestricted); text is rejected."
+    },
+    "paused": {
+      "valid": true,
+      "invalid": 1,
+      "why_rejected": "Must be a JSON boolean, not a number."
+    },
+    "dms_grace_secs": {
+      "valid": 60,
+      "invalid": -60,
+      "why_rejected": "Dead-man's-switch grace is an unsigned integer; negative values are rejected."
+    },
+    "protocol_calls_per_window": {
+      "valid": 5,
+      "invalid": 4294967296,
+      "why_rejected": "Fits in a u32; 2^32 is one above the maximum."
+    }
+  },
+  "nested_fields": {
+    "protocols[].contract": {
+      "valid": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7",
+      "invalid": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX",
+      "why_rejected": "Contract StrKey (C...) required."
+    },
+    "protocols[].fns": {
+      "valid": [
+        "swap",
+        "deposit"
+      ],
+      "invalid": [
+        "swap",
+        "swap"
+      ],
+      "why_rejected": "Function names must be unique; null (wildcard) is also valid."
+    },
+    "protocols[].paused": {
+      "valid": true,
+      "invalid": "true",
+      "why_rejected": "Must be a JSON boolean, not a string."
+    },
+    "asset_caps[].asset": {
+      "valid": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7",
+      "invalid": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX",
+      "why_rejected": "Contract StrKey (C...) required."
+    },
+    "asset_caps[].per_tx_cap": {
+      "valid": "0",
+      "invalid": "-1",
+      "why_rejected": "Non-negative decimal string required."
+    },
+    "asset_caps[].paused": {
+      "valid": true,
+      "invalid": "no",
+      "why_rejected": "Must be a JSON boolean."
+    },
+    "recipient_window_caps[].recipient": {
+      "valid": "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX",
+      "invalid": "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7",
+      "why_rejected": "Account StrKey (G...) required."
+    },
+    "recipient_window_caps[].cap": {
+      "valid": "0",
+      "invalid": 10,
+      "why_rejected": "Caps are decimal strings, not JSON numbers."
+    }
+  }
+}

@@ -41,6 +41,7 @@
 
 mod base32;
 mod network;
+mod policy;
 mod strkey;
 
 use base32::strkey_encode;
@@ -3548,6 +3549,8 @@ mod tests {
             "status",
             "policy",
             "check",
+            "policy-hash",
+            "policy-lint",
         ] {
             let help = subcommand_help(sub);
             assert!(
@@ -4263,6 +4266,34 @@ mod tests {
             "the object's network field comes from the resolved preset"
         );
     }
+
+    #[test]
+    fn contract_address_as_agent_secret_is_rejected_deterministically() {
+        let args = argv(&[
+            "heartbeat",
+            "--guard",
+            "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+            "--agent-secret",
+            "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7",
+            "--json",
+        ]);
+        let (cmd, rest) = args.split_first().expect("subcommand");
+        let err = parse_request(cmd, rest)
+            .expect_err("contract address must be rejected as --agent-secret");
+        assert!(
+            err.contains("--agent-secret"),
+            "error should name --agent-secret: {err}"
+        );
+        assert!(
+            err.contains("contract ID") && err.contains("expected 'S'"),
+            "error should say a contract ID is rejected and an S seed is expected: {err}"
+        );
+
+        let report = RunReport::failed(&err).with_network(Some(Network::Testnet));
+        let json = json_report(&report);
+        assert_eq!(json["outcome"], "failed");
+        assert_eq!(json["reason"], err);
+    }
 }
 
 fn map_submission_error(err_str: &str) -> String {
@@ -4762,6 +4793,8 @@ fn tool_help() -> String {
          \x20 agent-tx policy --guard <C...> [--network testnet|futurenet|mainnet]\n\
          \x20 agent-tx check --guard <C...> --asset <C...> --to <G...> --amount <N> [--network testnet|futurenet|mainnet]\n\
          \x20 agent-tx guards <add|list|remove|set-default> ...\n\
+         \x20 agent-tx policy-hash <policy.json> [--canonical | --json]   (offline)\n\
+         \x20 agent-tx policy-lint <policy.json> [--guard <C...>] [--json] [--deny-warnings]   (offline)\n\
          \n\
          Run `agent-tx <subcommand> --help` for detailed help on any subcommand.\n\
          \n\
@@ -4806,6 +4839,8 @@ fn print_help() {
 
 fn subcommand_help(cmd: &str) -> String {
     match cmd {
+        "policy-hash" => policy::policy_hash_help(),
+        "policy-lint" => policy::policy_lint_help(),
         "preflight" => {
             "Usage: agent-tx preflight --guard <C...> --asset <C...> --to <G|C...> --amount <N> [options]\n\
              \n\
@@ -5535,6 +5570,14 @@ fn main() {
     }
     if cmd == "guards" {
         run_guards(rest);
+        return;
+    }
+    if cmd == "policy-hash" {
+        policy::run_policy_hash(rest);
+        return;
+    }
+    if cmd == "policy-lint" {
+        policy::run_policy_lint(rest);
         return;
     }
     if !matches!(

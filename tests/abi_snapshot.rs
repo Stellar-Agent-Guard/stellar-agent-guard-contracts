@@ -28,6 +28,7 @@ const SNAPSHOT_FILE: &str = "tests/snapshots/abi_snapshot.txt";
 const LIB_SOURCE: &str = "src/lib.rs";
 const TYPES_SOURCE: &str = "src/types.rs";
 const WINDOW_SOURCE: &str = "src/window.rs";
+const STORAGE_KEYS_FIXTURE: &str = "tools/agent-tx/guard-storage-keys.json";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -272,6 +273,9 @@ fn render_snapshot() -> String {
          #   (the on-chain `Error(Contract, #N)`) and its `reason()` symbol (the\n\
          #   `auth_checked` topic and `check`/`check_detailed` block reason).\n\
          #   Events are pinned separately by src/event_audit_tests.rs.\n\
+         # - Storage keys: every `DataKey` variant with its storage tier and\n\
+         #   ScVal XDR hex encoding (from tools/agent-tx/guard-storage-keys.json).\n\
+         #   A changed key requires an intentional snapshot update and migration note.\n\
          #\n\
          # Breaking-change gate: CI runs `cargo test` on every push/PR, and this\n\
          # test fails on any drift. Review it with\n\
@@ -315,6 +319,22 @@ fn render_snapshot() -> String {
         );
         let reason = err.reason();
         let _ = writeln!(out, "{code} {name} {reason}");
+    }
+
+    out.push_str("\n## Storage keys\n");
+    let storage_keys_json: serde_json::Value =
+        serde_json::from_str(&read_repo_file(STORAGE_KEYS_FIXTURE))
+            .unwrap_or_else(|err| panic!("cannot parse {STORAGE_KEYS_FIXTURE}: {err}"));
+    let keys = storage_keys_json["keys"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{STORAGE_KEYS_FIXTURE}: `keys` must be an array"));
+    for entry in keys {
+        let variant = entry["variant"].as_str().expect("variant string");
+        let storage = entry["storage"].as_str().expect("storage string");
+        let hex = entry["scval_xdr_hex"]
+            .as_str()
+            .expect("scval_xdr_hex string");
+        let _ = writeln!(out, "{variant} {storage} {hex}");
     }
     out
 }

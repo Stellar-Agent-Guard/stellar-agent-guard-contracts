@@ -411,6 +411,10 @@ fn ledger_has_recipient_entries(ledger: &Ledger) -> bool {
 
 // ── Policy config validation (SPEC §8) ───────────────────────────────────
 
+fn is_zero_pubkey(pubkey: &BytesN<32>) -> bool {
+    pubkey.to_array().iter().all(|b| *b == 0)
+}
+
 fn has_dup<T: PartialEq + TryFromVal<Env, Val> + IntoVal<Env, Val>>(
     env: &Env,
     items: &soroban_sdk::Vec<T>,
@@ -935,6 +939,9 @@ mod policy_engine_type {
                 panic_with_error!(&env, Error::AlreadyInitialized);
             }
             admin.require_auth();
+            if is_zero_pubkey(&agent_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
+            }
             env.storage().instance().set(&DataKey::Admin, &admin);
             env.storage()
                 .instance()
@@ -1168,6 +1175,9 @@ mod policy_engine_type {
         /// power; it can only replace the key the account will authenticate.
         pub fn rotate_agent_key(env: Env, new_pubkey: BytesN<32>) {
             let admin = Self::admin_or_panic(&env);
+            if is_zero_pubkey(&new_pubkey) {
+                panic_with_error!(&env, Error::InvalidConfig);
+            }
             // Post-initialize the key always exists; the fingerprint needs the old
             // key before the storage slot is overwritten.
             let old_pubkey: Option<BytesN<32>> =

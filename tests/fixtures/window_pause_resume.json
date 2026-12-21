@@ -1,0 +1,58 @@
+{
+  "id": "window_pause_resume",
+  "issue": 571,
+  "kind": "deterministic-replay",
+  "description": "Pause and resume preserve accumulated rolling spend. A set_policy edit (paused=true/false) leaves the window and dead-man clock untouched (issue #289), so the cap still binds after resume.",
+  "policy": {
+    "window_secs": 10000,
+    "window_cap": 50,
+    "per_tx_cap": 0,
+    "paused": false
+  },
+  "steps": [
+    {
+      "at": 1000,
+      "action": "transfer",
+      "amount": 30,
+      "decision": "Allowed",
+      "ledger_after": { "total": 30, "entries": [{ "ts": 1000, "amount": 30 }] }
+    },
+    {
+      "at": 1010,
+      "action": "set_policy",
+      "paused": true,
+      "decision": "PolicyInstalled",
+      "ledger_after": { "total": 30, "entries": [{ "ts": 1000, "amount": 30 }] }
+    },
+    {
+      "at": 1500,
+      "action": "transfer",
+      "amount": 5,
+      "decision": "Blocked",
+      "reason": "paused",
+      "ledger_after": { "total": 30, "entries": [{ "ts": 1000, "amount": 30 }] }
+    },
+    {
+      "at": 1600,
+      "action": "set_policy",
+      "paused": false,
+      "decision": "PolicyInstalled",
+      "ledger_after": { "total": 30, "entries": [{ "ts": 1000, "amount": 30 }] }
+    },
+    {
+      "at": 1600,
+      "action": "transfer",
+      "amount": 20,
+      "decision": "Allowed",
+      "ledger_after": { "total": 50, "entries": [{ "ts": 1000, "amount": 30 }, { "ts": 1600, "amount": 20 }] }
+    },
+    {
+      "at": 1600,
+      "action": "transfer",
+      "amount": 10,
+      "decision": "Blocked",
+      "reason": "window_cap_exceeded",
+      "ledger_after": { "total": 50, "entries": [{ "ts": 1000, "amount": 30 }, { "ts": 1600, "amount": 20 }] }
+    }
+  ]
+}
