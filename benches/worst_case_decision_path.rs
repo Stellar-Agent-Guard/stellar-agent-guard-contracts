@@ -140,9 +140,58 @@ fn main() {
         )
     });
 
+    let allowed_target = escape_off.recipients.last().unwrap();
+    let allowed_ctx = transfer_ctx(
+        &env,
+        &escape_off.assets.first().unwrap(),
+        &allowed_target,
+        5,
+    );
+    let frozen_state = AccountState {
+        admin_frozen: true,
+        last_heartbeat: 0,
+    };
+    let earliest_denial = measure_decide(&env, |ledger| {
+        decide(
+            &env,
+            &self_addr,
+            Some(&escape_off),
+            &frozen_state,
+            ledger,
+            1_000,
+            vec![&env, off_ctx.clone()],
+        )
+    });
+    let latest_denial = measure_decide(&env, |ledger| {
+        ledger.admit(900, 1_000);
+        decide(
+            &env,
+            &self_addr,
+            Some(&escape_off),
+            &alive(),
+            ledger,
+            1_000,
+            vec![&env, allowed_ctx.clone()],
+        )
+    });
+    let successful_eval = measure_decide(&env, |ledger| {
+        decide(
+            &env,
+            &self_addr,
+            Some(&escape_off),
+            &alive(),
+            ledger,
+            1_000,
+            vec![&env, allowed_ctx.clone()],
+        )
+    });
+
     println!("lists: recipients={n} blocked_recipients={denied}");
     println!("escape_off_full_scan: {off} instructions");
     println!("escape_on: {on} instructions");
+    println!("earliest_denial (AdminFrozen, N={n}): {earliest_denial} instructions");
+    println!("latest_denial (WindowCapExceeded, N={n}): {latest_denial} instructions");
+    println!("successful_evaluation (Allowed, N={n}): {successful_eval} instructions");
     println!();
 
     println!("=== Summary ===");
