@@ -19,3 +19,6 @@ path = "worst_case_decision_path.rs"
 [[bin]]
 name = "policy_deserialization"
 path = "policy_deserialization.rs"
+[[bin]]
+name = "window_entry_shapes"
+path = "window_entry_shapes.rs"
