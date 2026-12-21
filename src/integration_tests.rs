@@ -9196,7 +9196,7 @@ fn signer_rotation_custom_account_enforced_boundary_scenario() {
     );
 
     let old_hb_log = h.heartbeat_with_expect_blocked(&old_key);
-    assert!(!old_hb_log.is_empty());
+    assert_ne!(old_hb_log, "");
     assert_eq!(h.balance(&recv), 30);
     assert_eq!(h.status().window_remaining, Some(70));
     assert_eq!(h.status().last_heartbeat, initial_heartbeat);

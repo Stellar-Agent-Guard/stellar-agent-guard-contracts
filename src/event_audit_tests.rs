@@ -1530,12 +1530,12 @@ fn malformed_policy_config_emits_no_auth_or_policy_events() {
         client.dry_run_set_policy(&bad_cfg),
         ValidationOutcome::Invalid(_)
     ));
-    assert!(h.env.events().all().events().is_empty());
+    assert_eq!(h.env.events().all().events(), []);
     assert!(matches!(
         client.validate_policy(&bad_cfg),
         ValidationOutcome::Invalid(_)
     ));
-    assert!(h.env.events().all().events().is_empty());
+    assert_eq!(h.env.events().all().events(), []);
 
     let root = h.invocation(
         &h.guard,
@@ -1567,7 +1567,7 @@ fn malformed_policy_config_emits_no_auth_or_policy_events() {
         matches!(rot_err, Err(Ok(err)) if Error::try_from(err) == Ok(Error::InvalidConfig)),
         "zero pubkey must reject with InvalidConfig, got {rot_err:?}"
     );
-    assert!(h.env.events().all().events().is_empty());
+    assert_eq!(h.env.events().all().events(), []);
 
     let fresh_guard = h.env.register(PolicyEngine, ());
     let fresh_client = PolicyEngineClient::new(&h.env, &fresh_guard);
@@ -1577,7 +1577,7 @@ fn malformed_policy_config_emits_no_auth_or_policy_events() {
         matches!(init_err, Err(Ok(err)) if Error::try_from(err) == Ok(Error::InvalidConfig)),
         "zero pubkey at initialize must reject with InvalidConfig, got {init_err:?}"
     );
-    assert!(h.env.events().all().events().is_empty());
+    assert_eq!(h.env.events().all().events(), []);
 }
 
 fn assert_diagnostic_auth_block(
