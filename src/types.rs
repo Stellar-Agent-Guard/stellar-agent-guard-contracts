@@ -269,7 +269,8 @@ pub struct AssetCap {
 pub struct PolicyConfig {
     /// Per asset-transfer call cap; 0 = disabled.
     pub per_tx_cap: i128,
-    /// Rolling window width in seconds.
+    /// Rolling window width in seconds. Minimum `1` when `window_cap` or any
+    /// per-recipient cap is enabled; `0` is legal only while all are disabled.
     pub window_secs: u64,
     /// Rolling spend cap within `window_secs`; 0 = disabled.
     pub window_cap: i128,

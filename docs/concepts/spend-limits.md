@@ -81,6 +81,22 @@ A SAC transfer is admitted only if both of the following hold:
 1. The transfer amount is ≤ the asset's *effective* per-tx cap (the per-asset override if present, otherwise the global `per_tx_cap`).
 2. The running window total plus the transfer amount is ≤ `window_cap` (when `window_cap > 0`).
 
+### Example: two assets, one budget
+
+```
+Policy: assets = [A, B], per_tx_cap = 100, asset_caps = { B: 80 },
+        window_cap = 100, window_secs = 3600
+
+t=1000: transfer 60 of A  → Allowed (shared total: 60)
+t=1000: transfer 81 of B  → Blocked, per_tx_cap_exceeded (81 > 80)
+t=1000: transfer 60 of B  → Blocked, window_cap_exceeded (60 + 60 = 120 > 100)
+t=1000: transfer 40 of B  → Allowed (shared total: 100)
+t=1000: transfer 1 of A   → Blocked, window_cap_exceeded (100 + 1 = 101 > 100)
+t=4600: transfer 100 of A → Allowed (both earlier spends expired)
+```
+
+B is blocked at 60 even though no B has been spent yet. The total adds raw token amounts with no price or decimals conversion, so one unit of A and one unit of B count the same. For independent budgets, use a separate guard account per asset.
+
 The window total is therefore shared across assets, while the per-tx admission threshold is per-asset. Full per-asset windows are out of scope for this change and would be a separate feature if demanded.
 
 ## Configuration interaction
@@ -94,7 +110,21 @@ The window total is therefore shared across assets, while the per-tx admission t
 
 When `asset_caps` is set, the effective per-tx cap for an asset is its override if present, otherwise the global `per_tx_cap`. A per-asset override of `0` disables the per-tx cap for that asset only.
 
-If `window_cap > 0`, then `window_secs` must also be > 0 (validated by `set_policy`).
+### Minimum window duration
+
+The smallest supported `window_secs` is **1** whenever `window_cap > 0` or any `recipient_window_caps` entry is positive. `set_policy` rejects `0` in that case with `InvalidConfig` (`validate_policy` reports `WindowRequiresWidth`), and `policy.schema.json` applies the same minimum. `window_secs: 0` is legal only while every spend window is disabled, so it can never turn an enabled cap into an unlimited one.
+
+A one-second window is a per-ledger-timestamp budget: transfers sharing a timestamp share the cap, and the full cap is available again at the next second.
+
+```
+Policy: window_cap = 50, window_secs = 1
+
+t=1000: transfer 50 → Allowed (total: 50)
+t=1000: transfer 1  → Blocked (50 + 1 = 51 > 50)
+t=1001: transfer 50 → Allowed (1000 + 1 <= 1001, so the first entry expired)
+```
+
+`protocol_calls_per_window` is not part of this validation rule. With `window_secs: 0`, counted protocol calls never expire, so that limit becomes a lifetime limit until the window is cleared: stricter than a rolling limit, never unlimited. Set `window_secs` to at least 1 when using it.
 
 ## Validation
 

@@ -8902,6 +8902,190 @@ fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
     );
 }
 
+// ── Issue #564: smallest supported rolling window ────────────────────────
+
+/// SPEC §8: an enabled global or per-recipient cap needs `window_secs >= 1`;
+/// zero is legal only while both are disabled.
+#[test]
+fn minimum_window_duration_is_one_second_when_a_cap_is_enabled() {
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+
+    for (window_cap, recipient_cap, window_secs, valid) in [
+        (0, 0, 0, true),
+        (50, 0, 0, false),
+        (50, 0, 1, true),
+        (0, 50, 0, false),
+        (0, 50, 1, true),
+    ] {
+        let mut p = h.base_policy();
+        p.window_cap = window_cap;
+        p.window_secs = window_secs;
+        p.recipient_window_caps = vec![
+            &h.env,
+            RecipientCap {
+                recipient: h.recv.clone(),
+                cap: recipient_cap,
+            },
+        ];
+        let expected = if valid {
+            ValidationOutcome::Valid
+        } else {
+            ValidationOutcome::Invalid(PolicyRuleId::WindowRequiresWidth)
+        };
+        assert_eq!(client.validate_policy(&p), expected);
+        assert_eq!(client.try_set_policy(&p).is_ok(), valid);
+    }
+}
+
+/// A one-second window still enforces its cap within a timestamp, and frees
+/// the whole budget at the next one — including at ledger timestamp 0.
+#[test]
+fn one_second_window_caps_same_timestamp_and_resets_at_next() {
+    for start in [0, 1_000] {
+        let mut h = Harness::new();
+        let recv = h.recv.clone();
+        let mut p = h.base_policy();
+        p.window_secs = 1;
+        p.window_cap = 50;
+        h.install_policy(&p);
+
+        h.set_time(start);
+        h.transfer(&recv, 30);
+        h.transfer(&recv, 20); // same timestamp: exactly at the cap
+        let reason = h.transfer_blocked_reason(&recv, 1);
+        assert!(
+            reason.contains("Error(Contract, #23)"),
+            "expected WindowCapExceeded, got: {reason}"
+        );
+        assert_eq!(h.stored_window().unwrap().total, 50);
+
+        h.set_time(start + 1);
+        h.transfer(&recv, 50);
+        let window = h.stored_window().unwrap();
+        assert_eq!((window.total, window.entries.len()), (50, 1));
+        assert_eq!(window.entries.get(0).unwrap().ts, start + 1);
+        h.transfer_expect_blocked(&recv, 1);
+    }
+}
+
+// ── Issue #565: recipient override after its entries expire ──────────────
+
+/// Record, expire, and repeat a transfer to a recipient with a cap override.
+/// The recipient ledger must free its budget on expiry without disturbing the
+/// global ledger, which still holds a later spend to someone else.
+#[test]
+fn recipient_override_budget_returns_after_expiry_independently_of_global() {
+    fn assert_totals(h: &Harness, recipient: &Address, global: i128, recipient_total: i128) {
+        let window = h.stored_window().expect("window persisted");
+        assert_eq!(window.total, global, "global total");
+        assert_eq!(window.recipients.len(), 1, "only the override is tracked");
+        let tracked = window.recipients.get(0).unwrap();
+        assert_eq!(&tracked.recipient, recipient);
+        assert_eq!(tracked.total, recipient_total, "recipient total");
+    }
+
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.recipients = vec![&h.env, recv.clone(), other.clone()];
+    p.window_secs = 100;
+    p.window_cap = 120;
+    p.recipient_window_caps = vec![
+        &h.env,
+        RecipientCap {
+            recipient: recv.clone(),
+            cap: 50,
+        },
+    ];
+    h.install_policy(&p);
+
+    // Record: the override is exhausted while global headroom remains.
+    h.set_time(1_000);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 50, 50);
+    h.transfer_expect_blocked(&recv, 1);
+
+    // A recipient without an override only moves the global total.
+    h.set_time(1_050);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Last live second: still suppressed, and the denial changes nothing.
+    h.set_time(1_099);
+    h.transfer_expect_blocked(&recv, 1);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Expire and repeat: the stale entry leaves both ledgers, so the full
+    // override is available again; the t=1_050 spend stays in the global one.
+    h.set_time(1_100);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 110, 50);
+    h.transfer_expect_blocked(&recv, 1); // recipient cap; global has 10 left
+    h.transfer(&other, 10);
+    assert_totals(&h, &recv, 120, 50);
+
+    // The other recipient's first spend expires from the global ledger only.
+    h.set_time(1_150);
+    h.transfer_expect_blocked(&recv, 1);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 120, 50);
+}
+
+// ── Issue #566: one rolling window shared by every asset ─────────────────
+
+/// The worked example in SPEC §3.1 and `docs/concepts/spend-limits.md`:
+/// spending asset A consumes the rolling budget of asset B.
+#[test]
+fn multiple_assets_consume_one_shared_rolling_window() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let asset_a = h.asset.clone();
+    let asset_b = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &asset_b).initialize(&h.guard, &1_000_000_000);
+    let mut p = h.base_policy();
+    p.assets = vec![&h.env, asset_a.clone(), asset_b.clone()];
+    p.per_tx_cap = 100;
+    p.window_cap = 100;
+    p.window_secs = 3_600;
+    // A per-asset override changes B's per-tx cap, not its window.
+    p.asset_caps = vec![
+        &h.env,
+        AssetCap {
+            asset: asset_b.clone(),
+            per_tx_cap: 80,
+            paused: false,
+        },
+    ];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&recv, 60); // asset A
+    assert_eq!(h.stored_window().unwrap().total, 60);
+
+    h.asset = asset_b; // signed transfers now target asset B
+    let reason = h.transfer_blocked_reason(&recv, 81);
+    assert!(
+        reason.contains("Error(Contract, #22)"),
+        "expected PerTxCapExceeded, got: {reason}"
+    );
+    let reason = h.transfer_blocked_reason(&recv, 60);
+    assert!(
+        reason.contains("Error(Contract, #23)"),
+        "expected WindowCapExceeded, got: {reason}"
+    );
+    h.transfer(&recv, 40); // exactly the shared remainder
+    assert_eq!(h.stored_window().unwrap().total, 100);
+
+    h.asset = asset_a; // exhausted for A too, not just for B
+    h.transfer_expect_blocked(&recv, 1);
+
+    h.set_time(4_600); // both spends expired: either asset may use the budget
+    h.transfer(&recv, 100);
+    assert_eq!(h.stored_window().unwrap().total, 100);
+}
+
 #[test]
 fn pause_and_resume_preserve_rolling_spend_history() {
     // Issue #571: pause/resume does not clear accumulated spend. A `set_policy`
