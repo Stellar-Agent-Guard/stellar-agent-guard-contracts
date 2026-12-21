@@ -10,12 +10,12 @@
     "window_secs": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615, "description": "Rolling-window duration in seconds (u64). 0 is legal only while window_cap and every recipient_window_caps entry are 0; once any of them is positive the minimum is 1." },
     "window_cap": { "$ref": "#/$defs/nonNegativeI128", "description": "Rolling spend cap; 0 disables it." },
     "assets": {
-      "type": "array", "items": { "$ref": "#/$defs/contractAddress" }, "uniqueItems": true,
-      "description": "Allowlisted SAC contracts. Duplicate addresses are rejected."
+      "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/contractAddress" }, "uniqueItems": true,
+      "description": "Allowlisted SAC contracts (MAX_POLICY_ASSETS = 256). Duplicate addresses are rejected."
     },
     "protocols": {
-      "type": "array", "items": { "$ref": "#/$defs/protocolRule" }, "uniqueItems": true,
-      "description": "Allowlisted protocol contracts. The contract rejects repeated contract addresses, even when their function lists differ."
+      "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/protocolRule" }, "uniqueItems": true,
+      "description": "Allowlisted protocol contracts (MAX_POLICY_PROTOCOLS = 256). The contract rejects repeated contract addresses, even when their function lists differ."
     },
     "recipients": {
       "$ref": "#/$defs/recipientList",

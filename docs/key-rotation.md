@@ -100,9 +100,11 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 # → success (no event yet — simulation only)
 ```
 
-**Verify:** the simulation succeeds. There is no config validation to trip
-here (a pubkey is just 32 bytes), so a failure means the admin auth or the
-contract ID is wrong — fix that before proceeding.
+**Verify:** the simulation succeeds. The only config-style rejection is an
+all-zero `new_pubkey` (`InvalidConfig`, #4): a zero Ed25519 key can never
+verify a signature and would permanently brick the account. Otherwise a
+failure means the admin auth or the contract ID is wrong — fix that before
+proceeding.
 
 ### 3. Rotate (admin transaction)
 

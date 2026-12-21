@@ -2462,6 +2462,90 @@ mod tests {
     }
 
     #[test]
+    fn zero_and_negative_amounts_block_and_preserve_window_total() {
+        // Issue #573: stable InvalidAmount outcomes; no malformed amount can
+        // reduce or consume an existing rolling total.
+        let env = Env::default();
+        let sa = self_addr(&env);
+        let mut p = base_policy(&env);
+        p.window_cap = 100;
+        p.window_secs = 60;
+        let mut l = Ledger::empty(&env);
+
+        let v0 = decide(
+            &env,
+            &sa,
+            Some(&p),
+            &alive(),
+            &mut l,
+            1_000,
+            vec![&env, transfer_ctx(&env, 1, 2, 40)],
+        );
+        let d0 = v0.first().unwrap();
+        assert!(matches!(d0, Decision::Allowed));
+        assert_eq!(l.total, 40);
+
+        for bad in [0i128, -1, i128::MIN] {
+            let v = decide(
+                &env,
+                &sa,
+                Some(&p),
+                &alive(),
+                &mut l,
+                1_000,
+                vec![&env, transfer_ctx(&env, 1, 2, bad)],
+            );
+            let d = v.first().unwrap();
+            assert!(matches!(d, Decision::Blocked(Error::InvalidAmount)));
+            assert_eq!(l.total, 40);
+            assert_eq!(l.len(), 1);
+        }
+
+        // The full remaining pre-tx headroom is still usable: 40 + 60 == 100.
+        let v_ok = decide(
+            &env,
+            &sa,
+            Some(&p),
+            &alive(),
+            &mut l,
+            1_000,
+            vec![&env, transfer_ctx(&env, 1, 2, 60)],
+        );
+        let d_ok = v_ok.first().unwrap();
+        assert!(matches!(d_ok, Decision::Allowed));
+        assert_eq!(l.total, 100);
+    }
+
+    #[test]
+    fn malformed_amount_encoding_is_default_deny() {
+        // Issue #573: an amount that is not decodable as i128 falls through to
+        // UnknownContract and cannot touch the rolling total.
+        let env = Env::default();
+        let sa = self_addr(&env);
+        let mut p = base_policy(&env);
+        p.window_cap = 100;
+        let mut l = Ledger::empty(&env);
+        l.admit(1_000, 30);
+
+        let mut args: Vec<Val> = Vec::new(&env);
+        args.push_back(addr(&env, 9).into_val(&env));
+        args.push_back(addr(&env, 2).into_val(&env));
+        args.push_back(Symbol::new(&env, "not_an_i128").into_val(&env));
+        let malformed = vec![
+            &env,
+            Context::Contract(ContractContext {
+                contract: addr(&env, 1),
+                fn_name: Symbol::new(&env, "transfer"),
+                args,
+            }),
+        ];
+        let v = decide(&env, &sa, Some(&p), &alive(), &mut l, 1_000, malformed);
+        let d = v.first().unwrap();
+        assert!(matches!(d, Decision::Blocked(Error::UnknownContract)));
+        assert_eq!(l.total, 30);
+    }
+
+    #[test]
     fn other_self_function_rejected() {
         let env = Env::default();
         let sa = self_addr(&env);

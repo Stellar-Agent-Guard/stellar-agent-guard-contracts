@@ -39,6 +39,10 @@ policy *edit* preserves both the window and the clock (issue #289); use `reset_w
 for an explicit, admin-attested window reset. Invalid configs are rejected with
 `InvalidConfig` and leave the existing policy unchanged (fail-closed, SPEC §8).
 
+`policy.schema.json` sets `additionalProperties: false` at both the top level and on
+nested rule objects (`protocolRule`, `assetCap`, `recipientCap`), so unknown JSON fields
+are **rejected** rather than silently ignored (preventing typos from weakening a policy).
+
 ## The presets
 
 ### 1. Day-trader agent — high per-tx, tight window

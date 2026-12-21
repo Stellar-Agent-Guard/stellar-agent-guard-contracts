@@ -4,6 +4,7 @@
 * [Introduction](introduction.md)
 * [Installation](installation.md)
 * [Operations](operations/)
+  * [Incident Playbook](incident-playbook.md)
   * [Deployment Runbook](operations/deployment-runbook.md)
   * [Migrating a Funded Agent Wallet](operations/migration-guide.md)
   * [Sample Release Note — Security-Impact Categories](operations/release-notes-sample.md)
