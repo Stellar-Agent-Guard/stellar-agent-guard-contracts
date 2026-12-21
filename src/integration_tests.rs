@@ -611,6 +611,21 @@ impl MockNestedRouter {
         account.require_auth();
         MockAssetClient::new(env, asset).transfer(account, to, &amount);
     }
+
+    pub fn route_two(
+        env: &Env,
+        account: &Address,
+        asset: &Address,
+        first_to: &Address,
+        first_amount: i128,
+        second_to: &Address,
+        second_amount: i128,
+    ) {
+        account.require_auth();
+        let asset_client = MockAssetClient::new(env, asset);
+        asset_client.transfer(account, first_to, &first_amount);
+        asset_client.transfer(account, second_to, &second_amount);
+    }
 }
 
 /// Admin account contract: approves every authorization it is asked to
@@ -8979,4 +8994,220 @@ fn long_inactive_interval_prunes_stale_entries_on_replay() {
     h.set_time(1_000 + 30 * 86_400);
     h.transfer(&recv, 60); // admitted only if the stale 60 was pruned
     h.transfer_expect_blocked(&recv, 50); // 60 + 50 > 100
+}
+
+fn route_two_invocation(
+    h: &Harness,
+    router: &Address,
+    first_to: &Address,
+    first_amount: i128,
+    second_to: &Address,
+    second_amount: i128,
+) -> SorobanAuthorizedInvocation {
+    let first_sub = h.transfer_invocation(&h.guard, first_to, first_amount);
+    let second_sub = h.transfer_invocation(&h.guard, second_to, second_amount);
+    h.invocation_with_subs(
+        router,
+        "route_two",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            h.asset.clone().into_val(&h.env),
+            first_to.clone().into_val(&h.env),
+            first_amount.into_val(&h.env),
+            second_to.clone().into_val(&h.env),
+            second_amount.into_val(&h.env),
+        ],
+        std::vec![first_sub, second_sub],
+    )
+}
+
+fn policy_allowing_route_two(h: &Harness, router: &Address) -> PolicyConfig {
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 80;
+    policy.window_cap = 100;
+    policy.protocols = vec![
+        &h.env,
+        ProtocolRule {
+            contract: router.clone(),
+            fns: Some(vec![&h.env, Symbol::new(&h.env, "route_two")]),
+            paused: false,
+        },
+    ];
+    policy
+}
+
+/// Issue #577: an authorization tree with an allowlisted outer protocol call
+/// and two permitted nested SAC transfer sub-invocations evaluates all three
+/// contexts independently, commits both transfers, and records the combined
+/// rolling-window spend.
+#[test]
+fn multi_sub_invocation_all_permitted_commits_all_transfers_and_window() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    let mut policy = policy_allowing_route_two(&h, &router);
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    policy.recipients = vec![&h.env, recv.clone(), other.clone()];
+    h.install_policy(&policy);
+    h.set_time(1_000);
+
+    let root = route_two_invocation(&h, &router, &recv, 40, &other, 30);
+    let entry = h.guard_entry(&root);
+    h.enforce(entry);
+    MockNestedRouterClient::new(&h.env, &router)
+        .route_two(&h.guard, &h.asset, &recv, &40, &other, &30);
+
+    assert_eq!(
+        h.emitted_allowed_auth_count(),
+        3,
+        "outer protocol call plus both nested SAC transfers must be evaluated"
+    );
+    assert_eq!(h.balance(&recv), 40);
+    assert_eq!(h.balance(&other), 30);
+    assert_eq!(h.status().window_remaining, Some(30));
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 70);
+}
+
+/// Issue #577: when an authorization tree mixes permitted and denied
+/// sub-invocations (first transfer permitted, second denied by allowlist or
+/// cumulative window cap), host-routed `__check_auth` rejects the batch and
+/// leaves zero partial guard state or token movement.
+#[test]
+fn multi_sub_invocation_mixed_permitted_and_denied_leaves_no_partial_state() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    h.install_policy(&policy_allowing_route_two(&h, &router));
+    h.set_time(1_000);
+
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    h.transfer(&recv, 20);
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Case 1: first sub-invocation is permitted (recv, 40), second targets a
+    // non-allowlisted recipient (`other`, 10).
+    let allowlist_root = route_two_invocation(&h, &router, &recv, 40, &other, 10);
+    let allowlist_entry = h.guard_entry(&allowlist_root);
+    h.enforce(allowlist_entry);
+    let allowlist_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router)
+            .route_two(&h.guard, &h.asset, &recv, &40, &other, &10);
+    }));
+    let allowlist_log = panic_message(
+        allowlist_res
+            .expect_err("mixed allowlist sub-invocations must reject")
+            .as_ref(),
+    );
+    assert!(
+        allowlist_log.contains("recipient_not_allowed"),
+        "expected recipient_not_allowed in host log: {allowlist_log}"
+    );
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.balance(&other), 0);
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Case 2: first sub-invocation fits (recv, 40), second pushes the staged
+    // rolling total past the remaining 80 budget (20 + 40 + 50 = 110 > 100).
+    let cap_root = route_two_invocation(&h, &router, &recv, 40, &recv, 50);
+    let cap_entry = h.guard_entry(&cap_root);
+    h.enforce(cap_entry);
+    let cap_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router)
+            .route_two(&h.guard, &h.asset, &recv, &40, &recv, &50);
+    }));
+    let cap_log = panic_message(
+        cap_res
+            .expect_err("mixed window-cap sub-invocations must reject")
+            .as_ref(),
+    );
+    assert!(
+        cap_log.contains("window_cap_exceeded"),
+        "expected window_cap_exceeded in host log: {cap_log}"
+    );
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Follow-up transfer of 70 fits the uncommitted 80 headroom (20 + 70 = 90),
+    // proving neither rejected batch leaked its staged 40 into storage.
+    h.transfer(&recv, 70);
+    assert_eq!(h.balance(&recv), 90);
+    assert_eq!(h.status().window_remaining, Some(10));
+}
+
+/// Issue #580: full custom-account signer rotation scenario under strict
+/// enforcing auth (`Harness::new_enforced_auth`, no `mock_all_auths`). Verifies
+/// pre-rotation transfer, admin-signed rotation + fingerprint event, old signer
+/// rejection on both transfer and heartbeat without mutating window/DMS state,
+/// and immediate new-signer admission carrying over the existing budget and clock.
+#[test]
+fn signer_rotation_custom_account_enforced_boundary_scenario() {
+    let mut h = Harness::new_enforced_auth();
+    let recv = h.recv.clone();
+    let old_key = h.agent.clone();
+    let old_pk = old_key.verifying_key().to_bytes();
+
+    h.set_time(1_000);
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 80;
+    policy.window_cap = 100;
+    policy.dms_grace_secs = 60;
+    h.set_policy_enforcing(&policy);
+
+    let initial_heartbeat = h.status().last_heartbeat;
+    assert_eq!(initial_heartbeat, 1_000);
+
+    // Pre-rotation: old signer authorizes normally and consumes 30 of 100.
+    h.transfer(&recv, 30);
+    assert_eq!(h.balance(&recv), 30);
+    assert_eq!(h.status().window_remaining, Some(70));
+
+    // Admin rotates to a fresh Ed25519 key under enforcing admin auth.
+    let new_key = SigningKey::from_bytes(&[19u8; 32]);
+    let new_pk = new_key.verifying_key().to_bytes();
+    let new_pk_val = BytesN::from_array(&h.env, &new_pk);
+    let rotate_root = h.rotate_agent_key_invocation(&new_pk_val);
+    let rotate_entry = h.admin_entry(&rotate_root);
+    h.enforce(rotate_entry);
+    PolicyEngineClient::new(&h.env, &h.guard).rotate_agent_key(&new_pk_val);
+
+    let (old_fp, new_fp) = h.agent_rotated_fingerprints();
+    assert_eq!(old_fp, fingerprint(&old_pk));
+    assert_eq!(new_fp, fingerprint(&new_pk));
+
+    // Rotation leaves policy revision, rolling spend, and DMS clock untouched.
+    assert_eq!(h.status().policy_revision, 1);
+    assert_eq!(h.status().window_remaining, Some(70));
+    assert_eq!(h.status().last_heartbeat, initial_heartbeat);
+
+    // Rotation boundary: old signer is rejected on both transfer and heartbeat.
+    h.set_time(1_020);
+    let old_transfer_root = h.transfer_invocation(&h.guard, &recv, 10);
+    let old_transfer_entry = h.guard_entry_with(&old_key, &old_transfer_root);
+    h.enforce(old_transfer_entry);
+    let old_transfer_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockAssetClient::new(&h.env, &h.asset).transfer(&h.guard, &recv, &10);
+    }));
+    assert!(
+        old_transfer_res.is_err(),
+        "old signer must fail host auth on transfer immediately after rotation"
+    );
+
+    let old_hb_log = h.heartbeat_with_expect_blocked(&old_key);
+    assert!(!old_hb_log.is_empty());
+    assert_eq!(h.balance(&recv), 30);
+    assert_eq!(h.status().window_remaining, Some(70));
+    assert_eq!(h.status().last_heartbeat, initial_heartbeat);
+
+    // New signer immediately passes both heartbeat and transfer within preserved budget.
+    h.agent = new_key;
+    h.heartbeat();
+    assert_eq!(h.status().last_heartbeat, 1_020);
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_020, 1_080)));
+
+    h.transfer(&recv, 25);
+    assert_eq!(h.balance(&recv), 55);
+    assert_eq!(h.status().window_remaining, Some(45));
 }

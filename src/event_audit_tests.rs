@@ -2,20 +2,29 @@
 //! Asserts exact topic counts, topic symbols, and data payload shapes per SPEC §9.
 
 use crate::emit_window_merge;
-use crate::types::PolicyConfig;
+use crate::types::{
+    AssetCap, DataKey, Error, PolicyConfig, ProtocolRule, ValidationOutcome, WindowState,
+    MAX_AUTH_CONTEXTS,
+};
 use crate::window::{Ledger, WindowMergeKind};
 use crate::{PolicyEngine, PolicyEngineClient};
 
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
-use soroban_sdk::auth::{Context, CustomAccountInterface};
+use soroban_sdk::auth::{
+    ContractContext, ContractExecutable, Context, CreateContractHostFnContext,
+    CustomAccountInterface,
+};
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
 use soroban_sdk::xdr::{
     self, HashIdPreimage, HashIdPreimageSorobanAuthorization, InvokeContractArgs, Limited, Limits,
     ScBytes, ScSymbol, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
     SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, WriteXdr,
 };
-use soroban_sdk::{contract, contractimpl, vec, Address, BytesN, Env, FromVal, IntoVal, Val};
+use soroban_sdk::{
+    contract, contractimpl, vec, Address, Bytes, BytesN, Env, FromVal, IntoVal, InvokeError,
+    Symbol, Val,
+};
 
 const SIG_EXPIRATION_LEDGER: u32 = 6_000_000;
 
@@ -833,5 +842,770 @@ fn inert_recipient_policy_emits_one_warning_event() {
     assert!(
         events_named(&h.env, "event_policy_no_recipient").is_empty(),
         "empty assets is the symmetric inert case, not the no-recipient warning"
+    );
+}
+
+fn empty_policy(env: &Env) -> PolicyConfig {
+    PolicyConfig {
+        per_tx_cap: 0,
+        window_secs: 86_400,
+        window_cap: 0,
+        assets: vec![env],
+        protocols: vec![env],
+        recipients: vec![env],
+        recipient_window_caps: vec![env],
+        blocked_recipients: vec![env],
+        asset_caps: vec![env],
+        allow_any_recipient: false,
+        active_from: 0,
+        active_until: 0,
+        paused: false,
+        dms_grace_secs: 0,
+        protocol_calls_per_window: 0,
+    }
+}
+
+fn transfer_ctx(
+    env: &Env,
+    guard: &Address,
+    asset: &Address,
+    to: &Address,
+    amount: i128,
+) -> Context {
+    let args: soroban_sdk::Vec<Val> = vec![
+        env,
+        guard.clone().into_val(env),
+        to.clone().into_val(env),
+        amount.into_val(env),
+    ];
+    Context::Contract(ContractContext {
+        contract: asset.clone(),
+        fn_name: Symbol::new(env, "transfer"),
+        args,
+    })
+}
+
+fn contract_ctx(env: &Env, contract: &Address, fn_name: &str) -> Context {
+    Context::Contract(ContractContext {
+        contract: contract.clone(),
+        fn_name: Symbol::new(env, fn_name),
+        args: soroban_sdk::Vec::new(env),
+    })
+}
+
+fn invoke_direct_check_auth(
+    env: &Env,
+    guard: &Address,
+    agent: &SigningKey,
+    contexts: soroban_sdk::Vec<Context>,
+    tag: &[u8],
+) -> Result<(), Error> {
+    let payload = env.crypto().sha256(&Bytes::from_slice(env, tag));
+    let sig_bytes = agent.sign(&payload.to_array()).to_bytes();
+    let signature = BytesN::from_array(env, &sig_bytes);
+    env.as_contract(guard, || {
+        <PolicyEngine as CustomAccountInterface>::__check_auth(
+            env.clone(),
+            payload,
+            signature,
+            contexts,
+        )
+    })
+}
+
+struct ExpectedAuthEvent<'a> {
+    outcome: &'a str,
+    reason: &'a str,
+    contract: Option<&'a Address>,
+    fn_name: Option<&'a str>,
+    context_index: u32,
+    revision: u64,
+}
+
+fn exp<'a>(
+    outcome: &'a str,
+    reason: &'a str,
+    contract: Option<&'a Address>,
+    fn_name: Option<&'a str>,
+    context_index: u32,
+    revision: u64,
+) -> ExpectedAuthEvent<'a> {
+    ExpectedAuthEvent {
+        outcome,
+        reason,
+        contract,
+        fn_name,
+        context_index,
+        revision,
+    }
+}
+
+fn assert_auth_checked_shape(
+    event: &xdr::ContractEvent,
+    env: &Env,
+    expected: &ExpectedAuthEvent<'_>,
+) {
+    let xdr::ContractEventBody::V0(v0) = &event.body;
+    assert_eq!(v0.topics.len(), 3, "event_auth_checked must have 3 topics: name, outcome, reason");
+    assert_eq!(v0.topics[0], event_name("event_auth_checked"));
+    assert_eq!(v0.topics[1], event_name(expected.outcome));
+    assert_eq!(v0.topics[2], event_name(expected.reason));
+
+    let ScVal::Map(Some(map)) = &v0.data else {
+        panic!("event_auth_checked data must be a Map");
+    };
+    assert_eq!(
+        map.0.len(),
+        4,
+        "event_auth_checked data map must carry 4 fields in sorted key order"
+    );
+    assert_eq!(map.0[0].key, event_name("context_index"));
+    assert_eq!(map.0[1].key, event_name("contract"));
+    assert_eq!(map.0[2].key, event_name("fn_name"));
+    assert_eq!(map.0[3].key, event_name("revision"));
+
+    assert_eq!(map.0[0].val, ScVal::U32(expected.context_index));
+    let want_contract = expected.contract.map_or(ScVal::Void, |addr| {
+        let val: Val = addr.clone().into_val(env);
+        ScVal::from_val(env, &val)
+    });
+    assert_eq!(map.0[1].val, want_contract);
+    let want_fn = expected.fn_name.map_or(ScVal::Void, |name| {
+        let val: Val = Symbol::new(env, name).into_val(env);
+        ScVal::from_val(env, &val)
+    });
+    assert_eq!(map.0[2].val, want_fn);
+    assert_eq!(map.0[3].val, ScVal::U64(expected.revision));
+}
+
+fn fixture_topics_for_symbol(
+    fixture: &serde_json::Value,
+    symbol: &str,
+) -> [std::string::String; 3] {
+    let outcomes = fixture["outcomes"].as_array().expect("outcomes array");
+    let entry = outcomes
+        .iter()
+        .find(|item| item["symbol"] == symbol)
+        .unwrap_or_else(|| panic!("vocabulary fixture missing `{symbol}`"));
+    let topics = entry["topics"].as_array().expect("topics array");
+    assert_eq!(topics.len(), 3);
+    [
+        topics[0].as_str().expect("topic 0").into(),
+        topics[1].as_str().expect("topic 1").into(),
+        topics[2].as_str().expect("topic 2").into(),
+    ]
+}
+
+fn assert_single_auth_outcome(
+    h: &EventAuditHarness,
+    fixture: &serde_json::Value,
+    context: Context,
+    expected_err: Option<Error>,
+    expected: &ExpectedAuthEvent<'_>,
+    tag: &[u8],
+) {
+    let res = invoke_direct_check_auth(&h.env, &h.guard, &h.agent, vec![&h.env, context], tag);
+    match expected_err {
+        None => assert_eq!(res, Ok(())),
+        Some(err) => assert_eq!(res, Err(err)),
+    }
+    let auth_events = events_named(&h.env, "event_auth_checked");
+    assert_eq!(
+        auth_events.len(),
+        1,
+        "expected one auth_checked event for `{}`",
+        expected.reason
+    );
+    let lookup = if expected.outcome == "allowed" {
+        "allowed"
+    } else {
+        expected.reason
+    };
+    let [topic0, topic1, topic2] = fixture_topics_for_symbol(fixture, lookup);
+    assert_eq!(topic0, "event_auth_checked");
+    assert_eq!(topic1, expected.outcome);
+    assert_eq!(topic2, expected.reason);
+    assert_auth_checked_shape(&auth_events[0], &h.env, expected);
+}
+
+/// Issue #577: mixed permitted and denied sub-invocations evaluate every
+/// context independently in order, stamp `context_index` and `revision` on
+/// each `event_auth_checked`, and never persist window state when any context fails.
+#[test]
+fn mixed_sub_invocation_batch_emits_independent_auth_events_without_persisting_window() {
+    let mut h = EventAuditHarness::new();
+    let asset = Address::generate(&h.env);
+    let router = Address::generate(&h.env);
+    let recv = Address::generate(&h.env);
+    let denied_recv = Address::generate(&h.env);
+
+    let mut cfg = empty_policy(&h.env);
+    cfg.per_tx_cap = 50;
+    cfg.window_cap = 100;
+    cfg.assets = vec![&h.env, asset.clone()];
+    cfg.recipients = vec![&h.env, recv.clone()];
+    cfg.protocols = vec![
+        &h.env,
+        ProtocolRule {
+            contract: router.clone(),
+            fns: Some(vec![&h.env, Symbol::new(&h.env, "route_two")]),
+            paused: false,
+        },
+    ];
+    h.set_policy(&cfg);
+
+    let contexts = vec![
+        &h.env,
+        contract_ctx(&h.env, &router, "route_two"),
+        transfer_ctx(&h.env, &h.guard, &asset, &recv, 40),
+        transfer_ctx(&h.env, &h.guard, &asset, &denied_recv, 10),
+    ];
+    let res = invoke_direct_check_auth(&h.env, &h.guard, &h.agent, contexts, b"sub-batch-1");
+    assert_eq!(res, Err(Error::RecipientNotAllowed));
+
+    let auth_events = events_named(&h.env, "event_auth_checked");
+    assert_eq!(auth_events.len(), 3);
+    assert_auth_checked_shape(
+        &auth_events[0],
+        &h.env,
+        &exp("allowed", "ok", Some(&router), Some("route_two"), 0, 1),
+    );
+    assert_auth_checked_shape(
+        &auth_events[1],
+        &h.env,
+        &exp("allowed", "ok", Some(&asset), Some("transfer"), 1, 1),
+    );
+    assert_auth_checked_shape(
+        &auth_events[2],
+        &h.env,
+        &exp("blocked", "recipient_not_allowed", Some(&asset), Some("transfer"), 2, 1),
+    );
+
+    let reverse_contexts = vec![
+        &h.env,
+        transfer_ctx(&h.env, &h.guard, &asset, &denied_recv, 10),
+        transfer_ctx(&h.env, &h.guard, &asset, &recv, 40),
+    ];
+    let reverse_res =
+        invoke_direct_check_auth(&h.env, &h.guard, &h.agent, reverse_contexts, b"sub-batch-2");
+    assert_eq!(reverse_res, Err(Error::RecipientNotAllowed));
+    let reverse_events = events_named(&h.env, "event_auth_checked");
+    assert_eq!(reverse_events.len(), 2);
+    assert_auth_checked_shape(
+        &reverse_events[0],
+        &h.env,
+        &exp("blocked", "recipient_not_allowed", Some(&asset), Some("transfer"), 0, 1),
+    );
+    assert_auth_checked_shape(
+        &reverse_events[1],
+        &h.env,
+        &exp("allowed", "ok", Some(&asset), Some("transfer"), 1, 1),
+    );
+
+    let stored_window = h.env.as_contract(&h.guard, || {
+        h.env
+            .storage()
+            .persistent()
+            .get::<DataKey, WindowState>(&DataKey::Window)
+    });
+    assert_eq!(stored_window.map_or(0, |w| w.total), 0);
+}
+
+fn matrix_policy(
+    env: &Env,
+    asset: &Address,
+    protocol: &Address,
+    recv: &Address,
+    blocked: &Address,
+) -> PolicyConfig {
+    let mut cfg = empty_policy(env);
+    cfg.per_tx_cap = 50;
+    cfg.window_cap = 60;
+    cfg.assets = vec![env, asset.clone()];
+    cfg.recipients = vec![env, recv.clone()];
+    cfg.blocked_recipients = vec![env, blocked.clone()];
+    cfg.protocols = vec![
+        env,
+        ProtocolRule {
+            contract: protocol.clone(),
+            fns: Some(vec![env, Symbol::new(env, "swap")]),
+            paused: false,
+        },
+    ];
+    cfg.protocol_calls_per_window = 1;
+    cfg.dms_grace_secs = 60;
+    cfg.active_from = 1_000;
+    cfg.active_until = 2_000;
+    cfg
+}
+
+fn assert_pre_init_and_no_policy(
+    h: &EventAuditHarness,
+    fixture: &serde_json::Value,
+    asset: &Address,
+    recv: &Address,
+) {
+    let uninit_env = Env::default();
+    let uninit_guard = uninit_env.register(PolicyEngine, ());
+    let uninit_key = SigningKey::from_bytes(&[9u8; 32]);
+    let u_asset = Address::generate(&uninit_env);
+    let u_recv = Address::generate(&uninit_env);
+    let pre_init_ctx = transfer_ctx(&uninit_env, &uninit_guard, &u_asset, &u_recv, 10);
+    assert_eq!(
+        invoke_direct_check_auth(
+            &uninit_env,
+            &uninit_guard,
+            &uninit_key,
+            vec![&uninit_env, pre_init_ctx],
+            b"pre-init",
+        ),
+        Err(Error::NotInitialized)
+    );
+    let pre_events = events_named(&uninit_env, "event_auth_checked");
+    assert_eq!(pre_events.len(), 1);
+    assert_auth_checked_shape(
+        &pre_events[0],
+        &uninit_env,
+        &exp("blocked", "not_initialized", Some(&u_asset), Some("transfer"), 0, 0),
+    );
+
+    assert_single_auth_outcome(
+        h,
+        fixture,
+        transfer_ctx(&h.env, &h.guard, asset, recv, 10),
+        Some(Error::NoPolicy),
+        &exp("blocked", "no_policy", Some(asset), Some("transfer"), 0, 0),
+        b"no-policy",
+    );
+}
+
+fn assert_account_gates(
+    h: &mut EventAuditHarness,
+    fixture: &serde_json::Value,
+    cfg: &PolicyConfig,
+    asset: &Address,
+    recv: &Address,
+) {
+    h.env.ledger().set_timestamp(1_000);
+    h.set_policy(cfg); // revision 1
+
+    h.freeze();
+    assert_single_auth_outcome(
+        h,
+        fixture,
+        transfer_ctx(&h.env, &h.guard, asset, recv, 10),
+        Some(Error::AdminFrozen),
+        &exp("blocked", "admin_frozen", Some(asset), Some("transfer"), 0, 1),
+        b"frozen",
+    );
+    h.unfreeze();
+
+    h.env.ledger().set_timestamp(1_061);
+    assert_single_auth_outcome(
+        h,
+        fixture,
+        transfer_ctx(&h.env, &h.guard, asset, recv, 10),
+        Some(Error::HeartbeatExpired),
+        &exp("blocked", "heartbeat_expired", Some(asset), Some("transfer"), 0, 1),
+        b"dms",
+    );
+    h.env.ledger().set_timestamp(1_000);
+    h.heartbeat();
+
+    let mut paused_cfg = cfg.clone();
+    paused_cfg.paused = true;
+    h.set_policy(&paused_cfg);
+    assert_single_auth_outcome(
+        h,
+        fixture,
+        transfer_ctx(&h.env, &h.guard, asset, recv, 10),
+        Some(Error::Paused),
+        &exp("blocked", "paused", Some(asset), Some("transfer"), 0, 2),
+        b"paused",
+    );
+    h.set_policy(cfg); // revision 3
+
+    h.env.ledger().set_timestamp(999);
+    assert_single_auth_outcome(
+        h,
+        fixture,
+        transfer_ctx(&h.env, &h.guard, asset, recv, 10),
+        Some(Error::OutsideActiveWindow),
+        &exp("blocked", "outside_active_window", Some(asset), Some("transfer"), 0, 3),
+        b"outside-window",
+    );
+}
+
+fn assert_self_and_transfer_events(
+    h: &EventAuditHarness,
+    fixture: &serde_json::Value,
+    asset: &Address,
+    recv: &Address,
+    blocked: &Address,
+    stranger: &Address,
+) {
+    let g = &h.guard;
+    let t = Some("transfer");
+    let cases = [
+        (
+            contract_ctx(&h.env, g, "heartbeat"),
+            None,
+            exp("allowed", "ok", Some(g), Some("heartbeat"), 0, 3),
+            b"self-allow".as_slice(),
+        ),
+        (
+            contract_ctx(&h.env, g, "set_policy"),
+            Some(Error::SelfFunctionNotAllowed),
+            exp("blocked", "self_function_not_allowed", Some(g), Some("set_policy"), 0, 3),
+            b"self-deny".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, recv, 40),
+            None,
+            exp("allowed", "ok", Some(asset), t, 0, 3),
+            b"sac-allow".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, recv, 0),
+            Some(Error::InvalidAmount),
+            exp("blocked", "invalid_amount", Some(asset), t, 0, 3),
+            b"invalid-amt".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, blocked, 10),
+            Some(Error::RecipientBlocked),
+            exp("blocked", "recipient_blocked", Some(asset), t, 0, 3),
+            b"blocked-recv".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, stranger, 10),
+            Some(Error::RecipientNotAllowed),
+            exp("blocked", "recipient_not_allowed", Some(asset), t, 0, 3),
+            b"unlisted-recv".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, recv, 51),
+            Some(Error::PerTxCapExceeded),
+            exp("blocked", "per_tx_cap_exceeded", Some(asset), t, 0, 3),
+            b"per-tx".as_slice(),
+        ),
+        (
+            transfer_ctx(&h.env, g, asset, recv, 25),
+            Some(Error::WindowCapExceeded),
+            exp("blocked", "window_cap_exceeded", Some(asset), t, 0, 3),
+            b"window-cap".as_slice(),
+        ),
+    ];
+
+    for (ctx, err, expected, tag) in cases {
+        assert_single_auth_outcome(h, fixture, ctx, err, &expected, tag);
+    }
+}
+
+fn assert_protocol_and_host_events(
+    h: &EventAuditHarness,
+    fixture: &serde_json::Value,
+    asset: &Address,
+    protocol: &Address,
+    unknown: &Address,
+) {
+    let cases = [
+        (
+            contract_ctx(&h.env, protocol, "swap"),
+            None,
+            exp("allowed", "ok", Some(protocol), Some("swap"), 0, 3),
+            b"proto-allow".as_slice(),
+        ),
+        (
+            contract_ctx(&h.env, protocol, "swap"),
+            Some(Error::ProtocolCallRateExceeded),
+            exp("blocked", "protocol_call_rate_exceeded", Some(protocol), Some("swap"), 0, 3),
+            b"proto-rate".as_slice(),
+        ),
+        (
+            contract_ctx(&h.env, protocol, "withdraw"),
+            Some(Error::FunctionNotAllowed),
+            exp("blocked", "function_not_allowed", Some(protocol), Some("withdraw"), 0, 3),
+            b"proto-fn".as_slice(),
+        ),
+        (
+            contract_ctx(&h.env, asset, "approve"),
+            Some(Error::AssetFnNotAllowed),
+            exp("blocked", "asset_fn_not_allowed", Some(asset), Some("approve"), 0, 3),
+            b"asset-fn".as_slice(),
+        ),
+        (
+            contract_ctx(&h.env, unknown, "ping"),
+            Some(Error::UnknownContract),
+            exp("blocked", "unknown_contract", Some(unknown), Some("ping"), 0, 3),
+            b"unknown-contract".as_slice(),
+        ),
+        (
+            Context::CreateContractHostFn(CreateContractHostFnContext {
+                executable: ContractExecutable::Wasm(BytesN::from_array(&h.env, &[0u8; 32])),
+                salt: BytesN::from_array(&h.env, &[1u8; 32]),
+            }),
+            Some(Error::CreateContractNotAllowed),
+            exp("blocked", "create_contract_not_allowed", None, None, 0, 3),
+            b"create-contract".as_slice(),
+        ),
+    ];
+
+    for (ctx, err, expected, tag) in cases {
+        assert_single_auth_outcome(h, fixture, ctx, err, &expected, tag);
+    }
+}
+
+/// Issue #578: event matrix pinning topic order and sorted `ScVal::Map`
+/// diagnostic payload across allow paths and every reachable decision-table outcome.
+#[test]
+fn auth_checked_event_matrix_covers_every_decision_table_outcome() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/auth-checked-vocabulary.json"
+    ))
+    .expect("vocabulary fixture is valid JSON");
+
+    let mut h = EventAuditHarness::new();
+    let asset = Address::generate(&h.env);
+    let protocol = Address::generate(&h.env);
+    let unknown = Address::generate(&h.env);
+    let recv = Address::generate(&h.env);
+    let blocked = Address::generate(&h.env);
+    let stranger = Address::generate(&h.env);
+    let cfg = matrix_policy(&h.env, &asset, &protocol, &recv, &blocked);
+
+    assert_pre_init_and_no_policy(&h, &fixture, &asset, &recv);
+    assert_account_gates(&mut h, &fixture, &cfg, &asset, &recv);
+    h.env.ledger().set_timestamp(1_050);
+    assert_self_and_transfer_events(&h, &fixture, &asset, &recv, &blocked, &stranger);
+    assert_protocol_and_host_events(&h, &fixture, &asset, &protocol, &unknown);
+
+    // Paused AssetCap -> AssetNotAllowed (revision 4).
+    let mut paused_asset_cfg = cfg;
+    paused_asset_cfg.asset_caps = vec![
+        &h.env,
+        AssetCap {
+            asset: asset.clone(),
+            per_tx_cap: 0,
+            paused: true,
+        },
+    ];
+    h.set_policy(&paused_asset_cfg);
+    assert_single_auth_outcome(
+        &h,
+        &fixture,
+        transfer_ctx(&h.env, &h.guard, &asset, &recv, 10),
+        Some(Error::AssetNotAllowed),
+        &ExpectedAuthEvent {
+            outcome: "blocked",
+            reason: "asset_not_allowed",
+            contract: Some(&asset),
+            fn_name: Some("transfer"),
+            context_index: 0,
+            revision: 4,
+        },
+        b"asset-paused",
+    );
+
+    // Row 0: TooManyAuthContexts (> MAX_AUTH_CONTEXTS).
+    let mut oversized = soroban_sdk::Vec::new(&h.env);
+    for _ in 0..=MAX_AUTH_CONTEXTS {
+        oversized.push_back(transfer_ctx(&h.env, &h.guard, &asset, &recv, 1));
+    }
+    assert_eq!(
+        invoke_direct_check_auth(&h.env, &h.guard, &h.agent, oversized, b"too-many"),
+        Err(Error::TooManyAuthContexts)
+    );
+    let batch_events = events_named(&h.env, "event_auth_checked");
+    assert_eq!(batch_events.len(), usize::try_from(MAX_AUTH_CONTEXTS).expect("fits") + 1);
+    assert_auth_checked_shape(
+        &batch_events[0],
+        &h.env,
+        &ExpectedAuthEvent {
+            outcome: "blocked",
+            reason: "too_many_auth_contexts",
+            contract: Some(&asset),
+            fn_name: Some("transfer"),
+            context_index: 0,
+            revision: 4,
+        },
+    );
+}
+
+/// Issue #579: malformed policy configuration (`set_policy`, `dry_run_set_policy`,
+/// `validate_policy`, all-zero pubkey in `initialize` / `rotate_agent_key`)
+/// never emits `event_auth_checked` or lifecycle events.
+#[test]
+fn malformed_policy_config_emits_no_auth_or_policy_events() {
+    let mut h = EventAuditHarness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+
+    let mut bad_cfg = empty_policy(&h.env);
+    bad_cfg.per_tx_cap = 200;
+    bad_cfg.window_secs = 60;
+    bad_cfg.window_cap = 100;
+
+    assert!(matches!(client.dry_run_set_policy(&bad_cfg), ValidationOutcome::Invalid(_)));
+    assert!(h.env.events().all().events().is_empty());
+    assert!(matches!(client.validate_policy(&bad_cfg), ValidationOutcome::Invalid(_)));
+    assert!(h.env.events().all().events().is_empty());
+
+    let root = h.invocation(&h.guard, "set_policy", std::vec![bad_cfg.clone().into_val(&h.env)]);
+    let entry = h.admin_entry(&root);
+    h.enforce(entry);
+    let set_err = client.try_set_policy(&bad_cfg);
+    assert!(
+        matches!(set_err, Err(Ok(err)) if Error::try_from(err) == Ok(Error::InvalidConfig)),
+        "malformed policy must reject with InvalidConfig, got {set_err:?}"
+    );
+    assert!(
+        h.env.events().all().events().is_empty(),
+        "malformed policy rejection must emit zero events (neither auth_checked nor policy_set)"
+    );
+
+    let zero_key = BytesN::from_array(&h.env, &[0u8; 32]);
+    let rot_root = h.invocation(
+        &h.guard,
+        "rotate_agent_key",
+        std::vec![zero_key.clone().into_val(&h.env)],
+    );
+    let rot_entry = h.admin_entry(&rot_root);
+    h.enforce(rot_entry);
+    let rot_err = client.try_rotate_agent_key(&zero_key);
+    assert!(
+        matches!(rot_err, Err(Ok(err)) if Error::try_from(err) == Ok(Error::InvalidConfig)),
+        "zero pubkey must reject with InvalidConfig, got {rot_err:?}"
+    );
+    assert!(h.env.events().all().events().is_empty());
+
+    let fresh_guard = h.env.register(PolicyEngine, ());
+    let fresh_client = PolicyEngineClient::new(&h.env, &fresh_guard);
+    h.env.mock_all_auths();
+    let init_err = fresh_client.try_initialize(&h.admin, &zero_key);
+    assert!(
+        matches!(init_err, Err(Ok(err)) if Error::try_from(err) == Ok(Error::InvalidConfig)),
+        "zero pubkey at initialize must reject with InvalidConfig, got {init_err:?}"
+    );
+    assert!(h.env.events().all().events().is_empty());
+}
+
+fn assert_diagnostic_auth_block(
+    h: &EventAuditHarness,
+    context: Context,
+    expected_err: Error,
+    expected_reason: &str,
+    asset: &Address,
+    tag: &[u8],
+) {
+    assert_eq!(
+        invoke_direct_check_auth(&h.env, &h.guard, &h.agent, vec![&h.env, context], tag),
+        Err(expected_err)
+    );
+    let events = events_named(&h.env, "event_auth_checked");
+    assert_eq!(events.len(), 1);
+    assert_auth_checked_shape(
+        &events[0],
+        &h.env,
+        &ExpectedAuthEvent {
+            outcome: "blocked",
+            reason: expected_reason,
+            contract: Some(asset),
+            fn_name: Some("transfer"),
+            context_index: 0,
+            revision: 1,
+        },
+    );
+}
+
+/// Issue #579: separates pre-decision host/crypto traps (zero `auth_checked`
+/// events) from pre-classification `__check_auth` rejections (diagnostic
+/// `event_auth_checked` emitted with exact failure reason).
+#[test]
+fn malformed_invocation_and_pre_decision_auth_event_contract() {
+    let mut h = EventAuditHarness::new();
+    let asset = Address::generate(&h.env);
+    let recv = Address::generate(&h.env);
+    let mut cfg = empty_policy(&h.env);
+    cfg.assets = vec![&h.env, asset.clone()];
+    cfg.recipients = vec![&h.env, recv.clone()];
+    h.set_policy(&cfg);
+
+    // 1. Bad signature traps inside `ed25519_verify` before policy snapshot/emit_auth.
+    let wrong_key = SigningKey::from_bytes(&[42u8; 32]);
+    let payload_bytes = [7u8; 32];
+    let payload = BytesN::from_array(&h.env, &payload_bytes);
+    let sig: Val = BytesN::from_array(&h.env, &wrong_key.sign(&payload_bytes).to_bytes())
+        .into_val(&h.env);
+    let valid_ctx = transfer_ctx(&h.env, &h.guard, &asset, &recv, 10);
+    let bad_sig_res = h.env.try_invoke_contract_check_auth::<Error>(
+        &h.guard,
+        &payload,
+        sig,
+        &vec![&h.env, valid_ctx],
+    );
+    assert_eq!(bad_sig_res, Err(Err(InvokeError::Abort)));
+    assert!(
+        h.env.events().all().events().is_empty(),
+        "crypto signature trap must emit zero auth_checked events"
+    );
+
+    // 2. Host-level invocation mismatch fails before entering `__check_auth`.
+    let mismatched_root = h.invocation(&asset, "transfer", std::vec![]);
+    let mismatched_entry = h.guard_entry(&mismatched_root);
+    h.enforce(mismatched_entry);
+    let host_err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PolicyEngineClient::new(&h.env, &h.guard).heartbeat();
+    }));
+    assert!(host_err.is_err());
+    assert!(
+        h.env.events().all().events().is_empty(),
+        "host-level invocation mismatch must emit zero auth_checked events"
+    );
+
+    // 3. Malformed SAC invocation shapes and non-positive amounts emit diagnostic `auth_checked`.
+    let short_arity_ctx = Context::Contract(ContractContext {
+        contract: asset.clone(),
+        fn_name: Symbol::new(&h.env, "transfer"),
+        args: vec![
+            &h.env,
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+        ],
+    });
+    assert_diagnostic_auth_block(
+        &h,
+        short_arity_ctx,
+        Error::UnknownContract,
+        "unknown_contract",
+        &asset,
+        b"short-arity",
+    );
+
+    let bad_type_ctx = Context::Contract(ContractContext {
+        contract: asset.clone(),
+        fn_name: Symbol::new(&h.env, "transfer"),
+        args: vec![
+            &h.env,
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            Symbol::new(&h.env, "not_an_amount").into_val(&h.env),
+        ],
+    });
+    assert_diagnostic_auth_block(
+        &h,
+        bad_type_ctx,
+        Error::UnknownContract,
+        "unknown_contract",
+        &asset,
+        b"bad-amount-type",
+    );
+
+    assert_diagnostic_auth_block(
+        &h,
+        transfer_ctx(&h.env, &h.guard, &asset, &recv, -5),
+        Error::InvalidAmount,
+        "invalid_amount",
+        &asset,
+        b"neg-amount",
     );
 }

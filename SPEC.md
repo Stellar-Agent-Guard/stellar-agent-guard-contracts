@@ -2223,6 +2223,19 @@ off-chain. Rotations record both endpoints (outgoing and incoming) so an auditor
 never repeated in event data (it is already public at `initialize`). SDK/dashboard decoders must
 render the `BytesN<8>` data fields as hex — a cross-repo follow-up tracked in those repositories.
 
+### 9.3 Pre-decision and validation-failure event contract (issue #579)
+
+Telemetry consumers and SDK error decoders must distinguish **policy deployment/config validation errors** from **transaction authorization denials**:
+
+| Failure stage | Example callers / triggers | `event_auth_checked` emitted? | Other events emitted? |
+|---|---|---|---|
+| **Policy deployment / config validation** | `set_policy`, `add_recipient`, `remove_recipient`, `increase_window_cap` failing `validate_config` (`InvalidConfig`); `initialize` / `rotate_agent_key` with all-zero `agent_pubkey` (`InvalidConfig`); read-only `validate_policy` / `dry_run_set_policy` | **Never** | **None** (`policy_set`, `policy_no_recipient`, `initialized`, `agent_rotated` are not emitted) |
+| **Host / cryptographic pre-decision trap** | Bad Ed25519 signature trapping inside `ed25519_verify` (`__check_auth` step 2); host auth-tree / nonce / arg mismatch failing before `__check_auth` executes | **Never** | **None** |
+| **Pre-classification `__check_auth` rejection** | Missing `AgentPubkey` (`NotInitialized`, step 1); missing `Policy` (`NoPolicy`, step 3); `auth_contexts.len() > MAX_AUTH_CONTEXTS` (`TooManyAuthContexts`, §4 row 0) | **Yes** (`blocked`, `<reason>`, per context with `context_index`, `contract`, `fn_name`, `revision`) | **None** (no window write or `window_merged`) |
+| **Malformed call invocation inside `__check_auth`** | Allowlisted SAC `transfer` / `transfer_from` with wrong arity, wrong argument type, or non-self `from` (`UnknownContract`); valid SAC transfer with `amount <= 0` (`InvalidAmount`) | **Yes** (`blocked`, `unknown_contract` or `invalid_amount`, per context) | **None** (no window write) |
+
+On-ledger, Soroban rolls back state and discards events from any failed transaction; during RPC simulation (`simulateTransaction`), pre-classification and malformed-call rejections inside `__check_auth` surface their diagnostic `event_auth_checked` events, whereas policy-config validation failures and cryptographic/host traps emit zero `auth_checked` events.
+
 ### 9.1 Reason-symbol vocabulary — compatibility policy (issue #342)
 
 Reason symbols are the contract's most depended-upon **string** surface: they are published as the
