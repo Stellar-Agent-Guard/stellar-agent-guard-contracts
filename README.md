@@ -165,10 +165,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 349 tests, isolated (no network)
+cargo test                                      # 350 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 349 passed; 0 failed
+#   summed across every test binary: 350 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -757,6 +757,15 @@ host invokes it automatically on every authorization the account must approve. S
    recipient, recipient allowlist, per-transaction cap, then window cap, in the
    stable precedence documented in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
    Window admissions commit only if every context passed.
+
+`decide` does not read storage, ledger time, invocation metadata, or other ambient host state.
+It evaluates the explicit policy/state snapshots, ordered auth contexts, supplied timestamp, and
+in-memory rolling-window snapshot. Given those same inputs and the same initial window, replay
+produces the same decisions and resulting window. `Env` supports Soroban value/address conversions
+and SDK collections; it is not a source of invocation or ledger state. The function may prune its
+in-memory window and commits staged admissions only when all contexts pass. See
+[Decision inputs and replay boundary](docs/architecture.md#decision-inputs-and-replay-boundary).
+
 5. Return `Ok(())` to approve the transaction, or `Err(reason)` to reject it — and emit
    the `auth_checked` event either way, with real topics in both cases:
    `[event_auth_checked, allowed, ok]` on approval and
@@ -1196,13 +1205,13 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-349 tests (unit + integration) cover the policy decision engine — including the regression
+350 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **349 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **350 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
