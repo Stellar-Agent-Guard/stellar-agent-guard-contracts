@@ -76,6 +76,12 @@ cargo test --manifest-path tools/agent-tx/Cargo.toml
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 ```
 
+For the focused policy mutation check (duration bound, recipient allowlist, and
+pause), run `python3 scripts/check-policy-mutations.py`. It applies mutants and
+builds in a temporary copy without changing the working tree; see
+[`docs/contributing.md`](docs/contributing.md#policy-validation-mutation-check)
+for the exact mutation/test pairs.
+
 Two CI jobs sit outside the `ci` job and are not merge requirements. Run the
 determinism check when you touch the build; the `msrv` job is proven by CI (see
 [Minimum supported Rust version](#minimum-supported-rust-version-msrv) below).

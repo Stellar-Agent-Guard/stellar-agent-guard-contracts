@@ -191,8 +191,8 @@ fn engine_source() -> String {
 
 /// Names of every `#[test] fn` in the engine. A doc comment may sit between
 /// the attribute and the signature, so the scan remembers the attribute.
-fn engine_test_names() -> BTreeSet<String> {
-    read_repo_file(ENGINE)
+fn test_names(source: &str) -> BTreeSet<String> {
+    source
         .lines()
         .fold(
             (BTreeSet::new(), false),
@@ -210,6 +210,12 @@ fn engine_test_names() -> BTreeSet<String> {
             },
         )
         .0
+}
+
+fn behavioral_test_names() -> BTreeSet<String> {
+    let mut names = test_names(&read_repo_file(ENGINE));
+    names.extend(test_names(&read_repo_file("src/integration_tests.rs")));
+    names
 }
 
 /// Every `Error` variant the shipped engine can return.
@@ -374,23 +380,30 @@ fn every_reason_symbol_is_documented_in_the_reason_glossary() {
 }
 
 #[test]
-fn every_row_is_pinned_by_a_named_engine_test() {
+fn every_decision_table_row_has_executable_coverage() {
     let table = load_table();
-    let known = engine_test_names();
+    let known = behavioral_test_names();
 
     for row in array(&table, "rows", TABLE) {
-        let context = format!("{TABLE} row {}", row_id(row, TABLE));
+        let id = row_id(row, TABLE);
+        let context = format!("{TABLE} row {id}");
+        let mut row_has_coverage = false;
         for reason in array(row, "reasons", &context) {
             let error = text(reason, "error", &context);
             for name in cited_tests(reason, &context) {
+                row_has_coverage = true;
                 assert!(
                     known.contains(&name),
-                    "{context}: `{error}` cites `{name}`, but {ENGINE} has no `#[test] fn \
-                     {name}`. Point at a test that exists, or drop the entry and say why in \
-                     `note`."
+                    "{context}: expected reason `{error}` cites `{name}`, but neither {ENGINE} \
+                     nor src/integration_tests.rs defines it as a `#[test] fn`. Point at an \
+                     executable test or explain why this reason cannot be exercised in `note`."
                 );
             }
         }
+        assert!(
+            row_has_coverage,
+            "{context}: expected at least one reason pinned by an executable test"
+        );
     }
 }
 

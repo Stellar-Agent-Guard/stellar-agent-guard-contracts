@@ -172,7 +172,9 @@
       "reasons": [
         {
           "error": "AssetNotAllowed",
-          "tests": [],
+          "tests": [
+            "emitted_auth_checked_topics_match_vocabulary_fixture"
+          ],
           "note": "A paused asset cap short-circuits the per-asset decision before allowlist or cap checks, so the targeted pause is reported as an asset denial rather than a generic protocol or recipient outcome."
         },
         {
@@ -239,7 +241,9 @@
         },
         {
           "error": "CreateContractNotAllowed",
-          "tests": [],
+          "tests": [
+            "contract_creation_denied_through_real_host_path"
+          ],
           "note": "Reachable only through host-function create-contract contexts; integration-tested through the real host path in contract_creation_denied_through_real_host_path (src/integration_tests.rs)."
         },
         {
