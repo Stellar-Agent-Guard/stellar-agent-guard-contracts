@@ -429,6 +429,10 @@ the authoritative execution result (which can still differ if state changes afte
 
 A test-env boundary example is covered by `window::tests::ledger_second_changes_window_membership_at_boundary`:
 a spend admitted at second `t` remains live at `t`, then expires at `t + window_secs`.
+For an enabled window, the exact live interval is lower-exclusive and upper-inclusive:
+`(now - window_secs, now]`. Thus an entry at the current timestamp `ts == now` counts, while an
+entry exactly on the lower edge (`ts + window_secs == now`) is expired and does not count. The
+paired edge assertions are pinned by `window::tests::exact_boundary_semantics`.
 
 A fixed 86,400-second bucket (reset-at-midnight style) is a **different guarantee** from a
 rolling window and is rejected here. Under a fixed bucket, spend at 23:59 and spend at 00:01
