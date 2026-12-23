@@ -4484,7 +4484,7 @@ mod tests {
             num_sub_entries: 0,
             inflation_dest: None,
             flags: 0,
-            home_domain: StringM::default(),
+            home_domain: String32(StringM::default()),
             thresholds: Thresholds([1, 0, 0, 0]),
             signers: VecM::default(),
             ext: AccountEntryExt::V0,

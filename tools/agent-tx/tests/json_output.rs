@@ -99,7 +99,7 @@ fn account_entry_xdr(seq: i64) -> String {
         num_sub_entries: 0,
         inflation_dest: None,
         flags: 0,
-        home_domain: StringM::default(),
+        home_domain: String32(StringM::default()),
         thresholds: Thresholds([1, 0, 0, 0]),
         signers: VecM::default(),
         ext: AccountEntryExt::V0,
@@ -180,7 +180,7 @@ fn instance_entry_xdr(
     if let Some(pk) = agent_pubkey {
         map_entries.push(ScMapEntry {
             key: data_key_scval("AgentPubkey"),
-            val: ScVal::Bytes(ScBytes(VecM::try_from(pk.to_vec()).unwrap())),
+            val: ScVal::Bytes(ScBytes(BytesM::try_from(pk.to_vec()).unwrap())),
         });
     }
     if let Some(ver) = policy_version {
@@ -726,7 +726,7 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     // 1. Policy installed
     let sim_status = status_scval(true, 2, Some(500));
     let policy_digest = b64_xdr(&ScVal::Bytes(ScBytes(
-        VecM::try_from(vec![0xabu8; 32]).unwrap(),
+        BytesM::try_from(vec![0xabu8; 32]).unwrap(),
     )));
     let inst = instance_entry_xdr(
         &guard,
@@ -774,7 +774,7 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     let no_policy_bytes = (0..32)
         .map(|i| u8::from_str_radix(&NO_POLICY_DIGEST_HEX[i * 2..i * 2 + 2], 16).unwrap())
         .collect::<Vec<u8>>();
-    let bytes = ScBytes(VecM::try_from(no_policy_bytes).unwrap());
+    let bytes = ScBytes(BytesM::try_from(no_policy_bytes).unwrap());
     let policy_digest = b64_xdr(&ScVal::Bytes(bytes));
     let inst = instance_entry_xdr(
         &guard,
