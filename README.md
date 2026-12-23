@@ -446,15 +446,17 @@ read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
   --amount 1100
-# BLOCKED (pre-broadcast, enforced simulation)
+# BLOCKED (pre-broadcast, guard auth_checked)
 # diagnostic event: auth_checked, blocked, per_tx_cap_exceeded
 # broadcast: no
 ```
 
 The example exceeds the fixture policy's `per_tx_cap: 1000`. Exit codes:
 `0` means signed simulation admitted the call, `1` means signed simulation
-blocked it, and `2` means the unsigned simulation was inconclusive. The secret
-is optional: without `AGENT_SECRET` the tool retrieves the
+blocked it, and `2` means the unsigned simulation was inconclusive. With
+`--expect-blocked`, `0` means only that the guard policy blocked the call: an
+admitted call, a non-policy rejection, or a transaction that fails on-chain exits
+`1`. The secret is optional: without `AGENT_SECRET` the tool retrieves the
 registered public key and estimates a fee, but cannot sign the custom-account
 authorization, so it cannot establish whether `__check_auth` will admit the
 transfer. The command above prompts without echo so the secret is not saved in
@@ -774,10 +776,10 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
 
 | Error Class / Code | What Happened | Exact Flag / Remediation | SPEC Ref / Notes |
 |---|---|---|---|
-| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher fee or use `--fee-multiplier <VAL>` (or bump resource fee / inclusion fee) to satisfy network pricing. | Stellar Core transaction pre-check |
+| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher inclusion fee: `agent-tx` accepts `--inclusion-fee <stroops>`, and `stellar contract invoke` accepts `--inclusion-fee <stroops>` (the deprecated `--fee` is an alias). The resource fee comes from simulation; `stellar contract invoke` also accepts `--resource-fee <stroops>` to override it. | Stellar Core transaction pre-check |
 | `tx_bad_seq` / `seq` | Sequence number collision or mismatch. The source account sequence has advanced or needs a refresh. | Fetch the latest account sequence from RPC (`agent-tx` fetches this automatically on run) and resubmit with the correct sequence. | Stellar Core sequence check |
 | `tx_too_early` | Transaction precondition ledger bounds are not yet met (ledger time is before `min_ledger`). | Wait for the next ledger or check node time synchronization. | Preconditions check |
-| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | Increase the signature expiration ledger delta (`--sig-expiration-ledgers <VAL>`) and resubmit. | Signature expiration check |
+| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | No CLI flag sets this. `agent-tx` builds the expiration from the current ledger plus 10,000 ledgers, and `stellar contract invoke` derives it from the current ledger. Resubmit or re-run the command so a fresh expiration is built from the latest ledger; check the RPC endpoint is returning a current ledger. | Signature expiration check |
 
 ## Installation
 

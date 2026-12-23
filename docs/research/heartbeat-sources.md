@@ -35,7 +35,7 @@ new, long-lived authority?**
 - The registered signer is `type Signature = BytesN<64>` — **exactly one key**. Registering a
   distinct heartbeat key therefore requires multi-key support, which is v2 (#2, refined in
   [Multi-Sig Threshold Models](multi-sig-threshold-models.md)).
-- Because rule #2 is evaluated on every authorization, a heartbeat arriving **after** grace
+- Because rule #3 is evaluated on every authorization, a heartbeat arriving **after** grace
   has lapsed is rejected (`HeartbeatExpired`). Silence cannot self-revive; only the admin's
   `unfreeze()` can, and `unfreeze()` itself sets `LastHeartbeat = now`.
 
