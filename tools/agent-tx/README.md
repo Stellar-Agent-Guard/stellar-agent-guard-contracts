@@ -198,33 +198,53 @@ transport failure rather than as an absent verdict.
 
 ## Read-only diagnostics
 
-Read the guard's current state without simulation or submission.
+Read the guard's current state without signing or submitting anything.
 
 ### `status`
 
-Fetch and display the guard's current status (JSON output):
+Print the contract's own `status()` snapshot (SPEC §7) as one JSON object — the
+same 11-field shape as `verify`'s `status` member:
 
 ```bash
 agent-tx status --guard C...
 ```
 
-Output includes:
-- `has_policy`: whether a policy is installed
-- `admin_frozen`: whether the admin has frozen the account
-- `heartbeat_expired`: whether the heartbeat has expired (dead-man switch triggered)
-- `last_heartbeat`: unix seconds of the last heartbeat (0 = never)
-- `now`: current ledger sequence (used as proxy for "now")
+| Field | Type | Meaning |
+|---|---|---|
+| `has_policy` | bool | Whether a policy is installed. |
+| `policy_revision` | number | Incremented by every policy install or revoke. |
+| `admin_frozen` | bool | Whether the admin has frozen the account. |
+| `heartbeat_expired` | bool | Whether the dead-man switch has triggered. `false` before the first heartbeat. |
+| `last_heartbeat` | number | Unix seconds of the last heartbeat (`0` = never). |
+| `now` | number | Ledger close time the snapshot was taken at, in unix seconds. |
+| `paused` | bool | The policy's own kill switch. |
+| `window_remaining` | number, string or `null` | Global rolling-window headroom; `null` when `window_cap` is disabled. A value beyond the 64-bit range is a decimal string. |
+| `outside_active_window` | bool | Whether `now` is outside `active_from`/`active_until`. |
+| `dms_grace_secs` | number | Heartbeat grace in seconds (`0` = disabled). |
+| `heartbeat_expires_at` | number or `null` | When the grace elapses, in unix seconds; `null` when disabled or never heartbeated. |
 
 Example:
 ```json
 {
-  "has_policy": true,
   "admin_frozen": false,
+  "dms_grace_secs": 86400,
+  "has_policy": true,
   "heartbeat_expired": false,
+  "heartbeat_expires_at": 1788941612,
   "last_heartbeat": 1788855212,
-  "now": 1788863857
+  "now": 1788863857,
+  "outside_active_window": false,
+  "paused": false,
+  "policy_revision": 1,
+  "window_remaining": 500
 }
 ```
+
+The snapshot is simulated, so it needs no auth and writes nothing. A guard
+deployed before some of these fields existed cannot report them: they are left
+out of the object and named in a `warning:` on stderr, never filled in with a
+guess. If the read itself fails, nothing is printed on stdout and the exit code
+is `1` (`3`/`4` for an RPC failure).
 
 ### `verify`
 

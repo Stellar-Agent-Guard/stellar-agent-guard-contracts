@@ -2289,81 +2289,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_dms_grace_secs_from_policy_map() {
-        // Test that we can extract dms_grace_secs from a PolicyConfig map
-        // A single dms_grace_secs (u64) field: a 1 hour grace period.
-        let policy_map_entries = vec![ScMapEntry {
-            key: ScVal::Symbol(ScSymbol("dms_grace_secs".try_into().unwrap())),
-            val: ScVal::U64(3600),
-        }];
-
-        let policy_map = ScMap(stellar_xdr::VecM::try_from(policy_map_entries).unwrap());
-
-        let policy_val = ScVal::Map(Some(policy_map));
-
-        // Extract and verify
-        let dms_grace = extract_dms_grace_secs(&policy_val);
-        assert_eq!(dms_grace, 3600, "should extract dms_grace_secs=3600");
-    }
-
-    #[test]
-    fn extract_dms_grace_secs_returns_zero_when_not_found() {
-        // Test that extract_dms_grace_secs returns 0 when field is missing
-        let empty_map = ScMap(stellar_xdr::VecM::try_from(vec![]).unwrap());
-        let policy_val = ScVal::Map(Some(empty_map));
-
-        let dms_grace = extract_dms_grace_secs(&policy_val);
-        assert_eq!(
-            dms_grace, 0,
-            "should return 0 when dms_grace_secs is not in map"
-        );
-    }
-
-    #[test]
-    fn extract_dms_grace_secs_handles_void_policy() {
-        // Test that extract_dms_grace_secs handles Void (no policy) gracefully
-        let policy_val = ScVal::Void;
-
-        let dms_grace = extract_dms_grace_secs(&policy_val);
-        assert_eq!(dms_grace, 0, "should return 0 for Void policy");
-    }
-
-    #[test]
-    fn heartbeat_expiry_calculation() {
-        // Test the logic: heartbeat_expired if (now - last_heartbeat) > dms_grace_secs
-        // When last_heartbeat=50, dms_grace_secs=60, now=100:
-        // 100 - 50 = 50, which is NOT > 60, so heartbeat should NOT be expired
-
-        let now = 100u32;
-        let last_heartbeat = 50u64;
-        let dms_grace_secs = 60u64;
-
-        let heartbeat_expired = now.saturating_sub(last_heartbeat as u32) as u64 > dms_grace_secs;
-        assert!(
-            !heartbeat_expired,
-            "heartbeat should not be expired: (100-50)=50 is not > 60"
-        );
-
-        // Test case 2: now=150, last_heartbeat=50, dms_grace_secs=60
-        // 150 - 50 = 100, which IS > 60, so heartbeat SHOULD be expired
-        let now2 = 150u32;
-        let heartbeat_expired2 = now2.saturating_sub(last_heartbeat as u32) as u64 > dms_grace_secs;
-        assert!(
-            heartbeat_expired2,
-            "heartbeat should be expired: (150-50)=100 is > 60"
-        );
-
-        // Test case 3: last_heartbeat=0 (never heartbeated) with dms_grace_secs > 0
-        // Should be expired immediately
-        let last_heartbeat_zero = 0u64;
-        let is_never_heartbeated = last_heartbeat_zero == 0;
-        assert!(
-            is_never_heartbeated,
-            "should detect never-heartbeated state"
-        );
-    }
-
-    #[test]
     fn policy_read_returns_null_when_no_policy() {
         let _rpc = MockPreflightRpc {
             response: serde_json::json!({
@@ -4226,6 +4151,22 @@ mod tests {
     }
 
     #[test]
+    fn scval_json_renders_128_bit_integers_beyond_64_bits_as_strings() {
+        let i128_val = |n: i128| {
+            ScVal::I128(Int128Parts {
+                hi: (n >> 64) as i64,
+                lo: n as u64,
+            })
+        };
+        assert_eq!(scval_json(&i128_val(500)), serde_json::json!(500));
+        assert_eq!(scval_json(&i128_val(-1)), serde_json::json!(-1));
+        assert_eq!(
+            scval_json(&i128_val(i128::MAX)),
+            serde_json::json!(i128::MAX.to_string())
+        );
+    }
+
+    #[test]
     fn the_json_flag_is_opt_in_and_reaches_every_report() {
         let base = [
             "check",
@@ -4939,7 +4880,8 @@ fn subcommand_help(cmd: &str) -> String {
         "status" => {
             "Usage: agent-tx status --guard <C...> [options]\n\
              \n\
-             Inspect the guard's on-chain status (frozen state, heartbeat expiration, policy revision).\n\
+             Print the contract's full status() snapshot as JSON (freeze and pause state, heartbeat\n\
+             expiry, policy revision, remaining window). Read-only: simulated, never submitted.\n\
              \n\
              Required arguments:\n\
              \x20 --guard <C...>              Guard contract address (C...) or registered alias\n\
@@ -5081,113 +5023,49 @@ fn print_guards_subcommand_help(sub: &str) {
 
 // ── Read-only diagnostics (status, policy, check) ───────────────────────
 
-/// Helper to extract a u64 field from a PolicyConfig ScVal::Map entry.
-/// PolicyConfig fields are stored as ScVal::Map with Symbol keys in sorted order.
-fn extract_u64_from_map(map: &ScMap, field_name: &str) -> Option<u64> {
-    let field_bytes = field_name.as_bytes();
-    for entry in &map.0 {
-        if let ScVal::Symbol(sym) = &entry.key {
-            if sym.0.as_slice() == field_bytes {
-                if let ScVal::U64(ts) = entry.val {
-                    return Some(ts);
-                }
-            }
-        }
+/// Every field of the contract's `Status` struct (src/types.rs, SPEC §7).
+const STATUS_FIELDS: [&str; 11] = [
+    "has_policy",
+    "policy_revision",
+    "admin_frozen",
+    "heartbeat_expired",
+    "last_heartbeat",
+    "now",
+    "paused",
+    "window_remaining",
+    "outside_active_window",
+    "dms_grace_secs",
+    "heartbeat_expires_at",
+];
+
+/// The contract's own `status()` snapshot as JSON, shared by `status` and
+/// `verify` so both report one shape. Simulating the entrypoint — rather than
+/// re-deriving fields from raw ledger entries — keeps window pruning, the
+/// active-window gate and the heartbeat boundary the contract's decision.
+///
+/// A guard deployed before a field existed cannot report it. The field is left
+/// out and named on stderr: inventing a value would misreport the account.
+fn read_status(rpc: &Rpc, guard: &ScAddress) -> Result<serde_json::Value, String> {
+    let status = scval_json(&simulate_read(rpc, guard, "status")?);
+    let Some(fields) = status.as_object() else {
+        return Err(format!("`status` returned {status}, not a Status struct"));
+    };
+    let missing: Vec<&str> = STATUS_FIELDS
+        .into_iter()
+        .filter(|field| !fields.contains_key(*field))
+        .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "warning: this guard's deployed contract does not report: {}",
+            missing.join(", ")
+        );
     }
-    None
+    Ok(status)
 }
 
-/// Extract dms_grace_secs from a PolicyConfig map.
-/// Returns 0 if the field is not found or the structure is malformed.
-fn extract_dms_grace_secs(policy_val: &ScVal) -> u64 {
-    if let ScVal::Map(Some(map)) = policy_val {
-        extract_u64_from_map(map, "dms_grace_secs").unwrap_or(0)
-    } else {
-        0
-    }
-}
-
-/// Fetch guard status: admin_frozen, has_policy, heartbeat_expired, last_heartbeat, now
-fn cmd_status(rpc: &Rpc, guard: &ScAddress, _passphrase: &str) -> Result<(), String> {
-    // Fetch instance storage: Initialized, Admin, AgentPubkey (instance keys)
-    // and persistent storage: Policy, LastHeartbeat, AdminFrozen, PolicyRevision
-    let instance_key = guard_instance_key(guard);
-    let policy_key = guard_data_key(guard, GuardKey::Policy);
-    let heartbeat_key = guard_data_key(guard, GuardKey::LastHeartbeat);
-    let frozen_key = guard_data_key(guard, GuardKey::AdminFrozen);
-
-    let keys = [instance_key, policy_key, heartbeat_key, frozen_key];
-    let keys_xdr: Vec<String> = keys.iter().map(b64_encode_xdr).collect();
-
-    let res = rpc_or_exit(rpc.post("getLedgerEntries", serde_json::json!({ "keys": keys_xdr })));
-
-    let entries = res["entries"].as_array().ok_or("no entries in response")?;
-
-    let mut has_policy = false;
-    let mut admin_frozen = false;
-    let mut last_heartbeat: u64 = 0;
-
-    for entry in entries {
-        let entry_xdr = entry["xdr"].as_str().ok_or("missing xdr")?;
-        let le: LedgerEntryData = xdr(entry_xdr);
-
-        if let LedgerEntryData::ContractData(cdata) = le {
-            if cdata.key == GuardKey::Policy.scval() {
-                has_policy = !matches!(cdata.val, ScVal::Void);
-            } else if cdata.key == GuardKey::AdminFrozen.scval() {
-                if let ScVal::Bool(frozen) = cdata.val {
-                    admin_frozen = frozen;
-                }
-            } else if cdata.key == GuardKey::LastHeartbeat.scval() {
-                if let ScVal::U64(ts) = cdata.val {
-                    last_heartbeat = ts;
-                }
-            }
-        }
-    }
-
-    let latest = rpc.latest_ledger();
-    let now = latest; // ledger sequence is used as a proxy for "now" in a read context
-
-    // Compute heartbeat_expired: depends on policy's dms_grace_secs and last_heartbeat
-    let mut heartbeat_expired = false;
-    if has_policy {
-        // Extract dms_grace_secs from the Policy entry we already fetched
-        for entry in entries {
-            let entry_xdr = entry["xdr"].as_str().ok_or("missing xdr")?;
-            let le: LedgerEntryData = xdr(entry_xdr);
-
-            if let LedgerEntryData::ContractData(cdata) = le {
-                if cdata.key == GuardKey::Policy.scval() {
-                    // PolicyConfig is stored as a Map with Symbol keys
-                    let dms_grace_secs = extract_dms_grace_secs(&cdata.val);
-
-                    // Heartbeat expired if: (now - last_heartbeat) > dms_grace_secs
-                    // OR if dms_grace_secs is enabled (> 0) and last_heartbeat is 0 (never heartbeated)
-                    if dms_grace_secs > 0 {
-                        if last_heartbeat == 0 {
-                            // Never heartbeated: expired immediately when DMS is enabled
-                            heartbeat_expired = true;
-                        } else {
-                            // Check if grace period has elapsed
-                            heartbeat_expired =
-                                now.saturating_sub(last_heartbeat as u32) as u64 > dms_grace_secs;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    println!("{{");
-    println!("  \"has_policy\": {},", has_policy);
-    println!("  \"admin_frozen\": {},", admin_frozen);
-    println!("  \"heartbeat_expired\": {},", heartbeat_expired);
-    println!("  \"last_heartbeat\": {},", last_heartbeat);
-    println!("  \"now\": {}", now);
-    println!("}}");
-
+/// Print the guard's full `Status` snapshot as one JSON object.
+fn cmd_status(rpc: &Rpc, guard: &ScAddress) -> Result<(), String> {
+    println!("{:#}", read_status(rpc, guard)?);
     Ok(())
 }
 
@@ -5245,7 +5123,9 @@ fn print_policy(reporter: &Reporter, rendered: Option<&str>) {
 }
 
 /// A `ScVal` as JSON, so a contract-struct return value keeps its field names
-/// and native types instead of being flattened to prose.
+/// and native types instead of being flattened to prose. A 128-bit integer
+/// outside the 64-bit range has no `serde_json` number and becomes its decimal
+/// string, as a cap near `i128::MAX` would otherwise panic.
 fn scval_json(value: &ScVal) -> serde_json::Value {
     match value {
         ScVal::Bool(flag) => serde_json::Value::Bool(*flag),
@@ -5255,10 +5135,12 @@ fn scval_json(value: &ScVal) -> serde_json::Value {
         ScVal::U64(n) => serde_json::json!(n),
         ScVal::I64(n) => serde_json::json!(n),
         ScVal::U128(parts) => {
-            serde_json::json!((u128::from(parts.hi) << 64) | u128::from(parts.lo))
+            let n = (u128::from(parts.hi) << 64) | u128::from(parts.lo);
+            serde_json::to_value(n).unwrap_or_else(|_| n.to_string().into())
         }
         ScVal::I128(parts) => {
-            serde_json::json!((i128::from(parts.hi) << 64) | i128::from(parts.lo))
+            let n = (i128::from(parts.hi) << 64) | i128::from(parts.lo);
+            serde_json::to_value(n).unwrap_or_else(|_| n.to_string().into())
         }
         ScVal::Address(_) | ScVal::Bytes(_) => serde_json::Value::String(scval_str(value)),
         ScVal::Symbol(symbol) => serde_json::Value::String(symbol.to_string()),
@@ -5325,7 +5207,7 @@ fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: &Reporter) -> Result<(), S
         return Err(format!("`verify` needs a contract address, got {guard:?}"));
     };
 
-    let status = scval_json(&simulate_read(rpc, guard, "status")?);
+    let status = read_status(rpc, guard)?;
     let policy_hash = match simulate_read(rpc, guard, "policy_hash")? {
         ScVal::Bytes(bytes) => hex::encode(bytes.0.as_slice()),
         other => scval_str(&other),
@@ -5614,7 +5496,7 @@ fn main() {
     let passphrase = request.endpoint.passphrase.clone();
     match cmd.as_str() {
         "status" => {
-            if let Err(e) = cmd_status(&rpc, &request.guard, &passphrase) {
+            if let Err(e) = cmd_status(&rpc, &request.guard) {
                 exit_with(e);
             }
         }

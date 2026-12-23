@@ -12,6 +12,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use stellar_xdr::{Int128Parts, Limits, ScMap, ScMapEntry, ScSymbol, ScVal, WriteXdr};
 
 /// The binary under test, built by cargo before this test target runs.
 const BIN: &str = env!("CARGO_BIN_EXE_agent-tx");
@@ -215,4 +216,150 @@ fn the_registry_subcommands_refuse_the_flag_rather_than_ignoring_it() {
             .is_empty(),
         "a rejected flag prints nothing to stdout"
     );
+}
+
+/// Run `agent-tx` with `args` against the stub; `secret` signs the run.
+fn run_cli(url: &str, args: &[&str], secret: Option<&str>) -> (String, String, Option<i32>) {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .args(["--guard", VALID_GUARD, "--rpc-url", url])
+        .args(["--network-passphrase", "Test SDF Network ; September 2015"])
+        .env_remove("AGENT_SECRET");
+    if let Some(secret) = secret {
+        command.env("AGENT_SECRET", secret);
+    }
+    let output = command.output().expect("agent-tx runs");
+    (
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+        output.status.code(),
+    )
+}
+
+// ── `status`: the contract's full snapshot (issue #687) ──────────────────
+
+/// A `status()` simulation result: the contract struct as the `ScVal` map the
+/// host returns.
+fn status_result(fields: &[(&str, ScVal)]) -> Value {
+    let mut entries: Vec<ScMapEntry> = fields
+        .iter()
+        .map(|(name, val)| ScMapEntry {
+            key: ScVal::Symbol(ScSymbol((*name).try_into().expect("symbol"))),
+            val: val.clone(),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    let map = ScVal::Map(Some(ScMap(entries.try_into().expect("entry count"))));
+    json!({
+        "minResourceFee": "100",
+        "results": [{ "auth": [], "xdr": map.to_xdr_base64(Limits::none()).expect("encodes") }]
+    })
+}
+
+fn full_status(window_remaining: ScVal, heartbeat_expires_at: ScVal) -> Vec<(&'static str, ScVal)> {
+    vec![
+        ("has_policy", ScVal::Bool(true)),
+        ("policy_revision", ScVal::U64(3)),
+        ("admin_frozen", ScVal::Bool(false)),
+        ("heartbeat_expired", ScVal::Bool(false)),
+        ("last_heartbeat", ScVal::U64(1_788_855_212)),
+        ("now", ScVal::U64(1_788_855_300)),
+        ("paused", ScVal::Bool(true)),
+        ("window_remaining", window_remaining),
+        ("outside_active_window", ScVal::Bool(true)),
+        ("dms_grace_secs", ScVal::U64(3600)),
+        ("heartbeat_expires_at", heartbeat_expires_at),
+    ]
+}
+
+fn i128_val(n: i128) -> ScVal {
+    ScVal::I128(Int128Parts {
+        hi: (n >> 64) as i64,
+        lo: n as u64,
+    })
+}
+
+#[test]
+fn status_prints_the_contracts_full_eleven_field_snapshot() {
+    for json_flag in [false, true] {
+        let fields = full_status(i128_val(500), ScVal::U64(1_788_858_812));
+        let (url, requests) = stub_rpc(status_result(&fields));
+        let args: &[&str] = if json_flag {
+            &["status", "--json"]
+        } else {
+            &["status"]
+        };
+        let (stdout, stderr, code) = run_cli(&url, args, None);
+
+        assert_eq!(code, Some(0), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(
+            value,
+            json!({
+                "has_policy": true,
+                "policy_revision": 3,
+                "admin_frozen": false,
+                "heartbeat_expired": false,
+                "last_heartbeat": 1_788_855_212,
+                "now": 1_788_855_300,
+                "paused": true,
+                "window_remaining": 500,
+                "outside_active_window": true,
+                "dms_grace_secs": 3600,
+                "heartbeat_expires_at": 1_788_858_812,
+            })
+        );
+        assert!(stderr.is_empty(), "nothing to warn about: {stderr}");
+        assert_eq!(
+            requests.lock().expect("record lock").clone(),
+            vec!["simulateTransaction".to_string()],
+            "one read-only simulation of the contract's own `status()`"
+        );
+    }
+}
+
+#[test]
+fn status_keeps_absent_options_as_null_and_oversized_headroom_exact() {
+    let (url, _) = stub_rpc(status_result(&full_status(ScVal::Void, ScVal::Void)));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value.as_object().expect("object").len(), 11, "{value}");
+    assert!(value["window_remaining"].is_null(), "{value}");
+    assert!(value["heartbeat_expires_at"].is_null(), "{value}");
+
+    let (url, _) = stub_rpc(status_result(&full_status(
+        i128_val(i128::MAX),
+        ScVal::Void,
+    )));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["window_remaining"], i128::MAX.to_string());
+}
+
+#[test]
+fn status_names_the_fields_an_older_deployment_cannot_report() {
+    let mut fields = full_status(i128_val(500), ScVal::Void);
+    fields.retain(|(name, _)| *name != "policy_revision" && *name != "paused");
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert!(value.get("paused").is_none(), "never invented: {value}");
+    assert!(
+        stderr.contains("does not report: policy_revision, paused"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn status_fails_when_the_contract_read_fails() {
+    let (url, _) = stub_rpc(json!({ "error": "HostError: Error(Storage, MissingValue)" }));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "no snapshot to print: {stdout}");
+    assert!(stderr.contains("Error(Storage, MissingValue)"), "{stderr}");
 }
