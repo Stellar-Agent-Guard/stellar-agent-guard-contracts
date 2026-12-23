@@ -1227,6 +1227,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
 scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
+shellcheck scripts/*.sh scripts/tests/*.sh
+./scripts/run-shell-tests.sh                            # issue #761: scripts/*.sh argument/exit-code tests
 # tools/agent-tx is a separate cargo project — CI gates it explicitly too
 cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check
 cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets -- -D warnings

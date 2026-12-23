@@ -3,7 +3,8 @@
 # Usage: ./scripts/verify-release-version.sh [tag]
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly CARGO_TOML="${ROOT_DIR}/Cargo.toml"
 
 if [[ ! -f "$CARGO_TOML" ]]; then

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly README="${ROOT_DIR}/README.md"
 readonly FIXTURE_INDEX="${ROOT_DIR}/tests/fixtures/index"
 readonly WASM="${ROOT_DIR}/target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm"
@@ -31,7 +32,10 @@ printf '%s\n' '=========================='
 test_output="$(mktemp)"
 trap 'rm -f "$test_output"' EXIT
 
-if cargo test 2>&1 | tee "$test_output" >/dev/null; then
+# Run in the repository this script belongs to: a `cargo test` in the caller's
+# working directory would test a different tree (or fail) when the script is
+# invoked from a subdirectory.
+if (cd "$ROOT_DIR" && cargo test 2>&1) | tee "$test_output" >/dev/null; then
   expected_count="$(grep -Eo '[0-9]+ tests' "$README" | awk '{print $1}' | sort -nu | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
   actual_count="$(sed -nE 's/.*test result: ok\. ([0-9]+) passed.*/\1/p' "$test_output" | awk '{total += $1} END {print total + 0}')"
   if [[ "$expected_count" =~ ^[0-9]+$ ]] && [[ "$actual_count" == "$expected_count" ]]; then

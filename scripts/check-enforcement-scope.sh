@@ -19,7 +19,8 @@
 #   4. Keep each copy's "full statement: SPEC §2" link.
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly SPEC_FILE="${ROOT_DIR}/SPEC.md"
 readonly README_FILE="${ROOT_DIR}/README.md"
 readonly SCOPE_FILE="${ROOT_DIR}/docs/enforcement-scope.md"

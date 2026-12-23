@@ -17,6 +17,7 @@ if ! command -v strings >/dev/null 2>&1; then
   exit 2
 fi
 
+# shellcheck disable=SC2016 # backticks are literal panic text in the pattern, not command substitution
 pattern='panicked at|panic in a function that cannot unwind|assertion failed|assertion `.*` failed|called `Result::unwrap\(\)` on an `Err` value|called `Option::unwrap\(\)` on a `None` value|index out of bounds:|slice index starts at|attempt to (add|subtract|multiply|divide) with overflow|unsafe precondition(s) violated'
 matches="$(strings -a -- "$artifact" | grep -oE "$pattern" | sort -u || true)"
 if [[ -z "$matches" ]]; then

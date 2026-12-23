@@ -66,6 +66,14 @@ scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 scripts/check-enforcement-scope.sh
 
+# 8b. Lint and test the shell scripts (issue #761). ShellCheck reads the
+#     committed .shellcheckrc (no global disables: intentional patterns are
+#     disabled inline with a comment). The suites in scripts/tests/ are plain
+#     bash — no bats, no npm — and each case runs in its own mktemp directory,
+#     so they are safe to run repeatedly and need no network or secrets.
+shellcheck scripts/*.sh scripts/tests/*.sh
+./scripts/run-shell-tests.sh
+
 # 9. tools/agent-tx is a separate cargo project (its own Cargo.toml and
 #    Cargo.lock — not a workspace member), so steps 1-8 never see it. CI gates
 #    it explicitly with the same four commands; run them here too, because the

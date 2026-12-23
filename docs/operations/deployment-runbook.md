@@ -216,6 +216,7 @@ any failure before proceeding.
 ```
 EXIT 0  All checks passed. Safe to proceed.
 EXIT 1  One or more checks failed.
+EXIT 2  Usage error (missing or malformed argument) or missing dependency.
 EXIT 3  RPC transport failure — retry or check the endpoint.
 ```
 
