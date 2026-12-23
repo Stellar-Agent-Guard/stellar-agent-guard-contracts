@@ -80,6 +80,28 @@ Window admissions are **staged** — they are only committed to storage if *ever
 
 The full decision table from SPEC §4, evaluated against ledger time (which Soroban code cannot forge):
 
+### Decision inputs and replay boundary
+
+`decide` is deterministic for an identical input snapshot. Its explicit inputs are the guarded
+account address, optional `PolicyConfig`, `AccountState` (`admin_frozen` and
+`last_heartbeat`), the ordered auth `Context` values (including contract, function, and args),
+the caller-supplied ledger timestamp `now`, and the in-memory rolling-window `Ledger` snapshot
+(global, recipient, and protocol-call entries and totals). The policy and state are snapshots
+loaded by `__check_auth`; the caller supplies `now` from the Soroban ledger timestamp. Context
+order is meaningful because earlier admissions are staged when later contexts are evaluated.
+
+The engine performs no storage reads, ledger-clock reads, invoker or transaction-metadata reads,
+network/RPC calls, randomness, or wall-clock reads. `Env` is used for Soroban value/address
+decoding, equality and SDK collection construction; it is not queried for ambient invocation or
+ledger state. `decide` can prune the supplied in-memory window snapshot and, only when every
+context is allowed, commit staged admissions to that snapshot. The caller then persists the
+resulting window as part of the outer authorization flow. Replaying the same explicit inputs
+from the same initial window therefore reproduces both the decisions and resulting window.
+
+This guarantee starts at `decide`, after `__check_auth` has verified the agent signature and
+loaded its snapshots. It does not claim that a later invocation has the same storage, ledger time,
+auth contexts, or policy state.
+
 | Priority | Condition | Action | Error |
 |---|---|---|---|
 | 1 | No policy | Block | `NoPolicy` |

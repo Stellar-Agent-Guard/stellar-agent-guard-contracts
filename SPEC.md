@@ -735,6 +735,20 @@ it.
 
 Once authentication succeeds and the policy snapshot is loaded, the decision table below is evaluated over every auth context:
 
+**Decision purity and replay inputs.** `decide` is deterministic for the same explicit input
+snapshot: guarded account address; optional `PolicyConfig`; `AccountState` (`admin_frozen` and
+`last_heartbeat`); initial in-memory `Ledger` window snapshot (global, recipient, and protocol-call
+entries and totals); caller-supplied `now`; and the ordered authorization `Context` values,
+including their contract, function, and arguments. Context order is significant because an
+admission staged for an earlier context can affect a later context. `decide` does not read storage,
+ledger time, invoker or transaction metadata, network state, randomness, or wall-clock time. Its
+`Env` parameter is used for Soroban value/address conversions and SDK collections, not to read
+ambient host state. It may prune the supplied in-memory `Ledger`; staged admissions are committed
+to it only if every context is allowed. `__check_auth` is responsible for loading storage and
+ledger time before calling `decide`, and for persisting the resulting window after the decision.
+Replaying the same inputs from the same initial ledger reproduces the same decisions and resulting
+window; this does not imply that a later invocation observes the same state or time.
+
 Before any account gate or context classification, `decide` checks the authorization's context
 count. More than `MAX_AUTH_CONTEXTS = 64` returns one aggregate `TooManyAuthContexts` block;
 exactly 64 continues through the ordinary gates and per-context rules. The aggregate rejection does

@@ -1,6 +1,10 @@
 //! Decision engine (SPEC §4/§6). Pure policy evaluation over the auth
 //! `Context`s the host hands to `__check_auth` — no storage access — so the
-//! whole decision table is unit-testable.
+//! whole decision table is unit-testable. `decide` reads no storage, ledger
+//! clock, invocation metadata, or other ambient host state: its verdicts are
+//! determined by its explicit policy/state/window/time/context inputs and the
+//! stable `Env` value conversions used to interpret auth arguments. It mutates
+//! only the supplied in-memory rolling-window ledger.
 
 use crate::types::{AssetCap, Error, ParsedCall, PolicyConfig};
 use crate::window::Ledger;
@@ -498,9 +502,14 @@ struct AccountGates<'a> {
 }
 
 /// Evaluates the SPEC §4 decision table over every auth context, returning one
-/// [`Decision`] per context. Oversized batches return one aggregate blocking
-/// decision before any context is evaluated. Window admissions are staged and
-/// committed to `ledger` only when every context is allowed.
+/// [`Decision`] per context. The result is deterministic for the same `Env`
+/// value semantics, guarded address, policy snapshot, account-state snapshot,
+/// initial window ledger, explicit `now`, and ordered auth contexts. This
+/// function performs no storage, ledger-clock, or invocation-metadata reads;
+/// callers supply those snapshots. It may prune the supplied in-memory ledger
+/// and commits staged admissions only when every context is allowed.
+/// Oversized batches return one aggregate blocking decision before any context
+/// is evaluated.
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)] // by-value host Vec avoids slice/coercion limits
 pub fn decide(
     env: &Env,
@@ -1049,6 +1058,41 @@ mod tests {
 
     fn self_addr(env: &Env) -> Address {
         addr(env, 200)
+    }
+
+    #[test]
+    fn identical_decide_inputs_produce_identical_decisions_and_window_state() {
+        let env = Env::default();
+        let guarded_address = self_addr(&env);
+        let policy = base_policy(&env);
+        let account_state = alive();
+        let initial_ledger = Ledger::empty(&env);
+        let contexts = vec![&env, transfer_ctx(&env, 1, 2, 5)];
+
+        let mut first_ledger = initial_ledger.clone();
+        let first = decide(
+            &env,
+            &guarded_address,
+            Some(&policy),
+            &account_state,
+            &mut first_ledger,
+            1_000,
+            contexts.clone(),
+        );
+
+        let mut replay_ledger = initial_ledger;
+        let replay = decide(
+            &env,
+            &guarded_address,
+            Some(&policy),
+            &account_state,
+            &mut replay_ledger,
+            1_000,
+            contexts,
+        );
+
+        assert_eq!(replay, first);
+        assert_eq!(replay_ledger, first_ledger);
     }
 
     #[test]

@@ -759,6 +759,15 @@ host invokes it automatically on every authorization the account must approve. S
    recipient, recipient allowlist, per-transaction cap, then window cap, in the
    stable precedence documented in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
    Window admissions commit only if every context passed.
+
+`decide` does not read storage, ledger time, invocation metadata, or other ambient host state.
+It evaluates the explicit policy/state snapshots, ordered auth contexts, supplied timestamp, and
+in-memory rolling-window snapshot. Given those same inputs and the same initial window, replay
+produces the same decisions and resulting window. `Env` supports Soroban value/address conversions
+and SDK collections; it is not a source of invocation or ledger state. The function may prune its
+in-memory window and commits staged admissions only when all contexts pass. See
+[Decision inputs and replay boundary](docs/architecture.md#decision-inputs-and-replay-boundary).
+
 5. Return `Ok(())` to approve the transaction, or `Err(reason)` to reject it — and emit
    the `auth_checked` event either way, with real topics in both cases:
    `[event_auth_checked, allowed, ok]` on approval and
