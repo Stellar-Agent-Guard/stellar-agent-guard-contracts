@@ -1481,8 +1481,8 @@ impl Call {
                 contract_address: token.clone(),
                 function_name: ScSymbol("transfer_from".try_into().unwrap()),
                 args: VecM::try_from(vec![
-                    ScVal::Address(from.clone()),
                     ScVal::Address(guard.clone()),
+                    ScVal::Address(from.clone()),
                     ScVal::Address(to.clone()),
                     ScVal::I128(Int128Parts {
                         lo: *amount as u64,
@@ -2488,8 +2488,8 @@ mod tests {
         assert_eq!(invocation.contract_address, token);
         assert_eq!(invocation.function_name.to_string(), "transfer_from");
         assert_eq!(invocation.args.len(), 4);
-        assert_eq!(invocation.args[0], ScVal::Address(from));
-        assert_eq!(invocation.args[1], ScVal::Address(guard));
+        assert_eq!(invocation.args[0], ScVal::Address(guard));
+        assert_eq!(invocation.args[1], ScVal::Address(from));
         assert_eq!(invocation.args[2], ScVal::Address(to));
         assert_eq!(
             invocation.args[3],
