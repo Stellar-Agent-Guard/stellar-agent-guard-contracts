@@ -453,8 +453,10 @@ read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
 
 The example exceeds the fixture policy's `per_tx_cap: 1000`. Exit codes:
 `0` means signed simulation admitted the call, `1` means signed simulation
-blocked it, and `2` means the unsigned simulation was inconclusive. The secret
-is optional: without `AGENT_SECRET` the tool retrieves the
+blocked it, and `2` means the unsigned simulation was inconclusive. With
+`--expect-blocked`, `0` means only that the guard policy blocked the call: an
+admitted call, a non-policy rejection, or a transaction that fails on-chain exits
+`1`. The secret is optional: without `AGENT_SECRET` the tool retrieves the
 registered public key and estimates a fee, but cannot sign the custom-account
 authorization, so it cannot establish whether `__check_auth` will admit the
 transfer. The command above prompts without echo so the secret is not saved in

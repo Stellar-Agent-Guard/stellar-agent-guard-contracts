@@ -28,7 +28,8 @@
 //!
 //! `--expect-blocked` treats a policy rejection at step 4 as success and prints
 //! the on-chain-equivalent diagnostic events (the contract's own `auth_checked`
-//! blocked event with the reason symbol).
+//! blocked event with the reason symbol). Nothing else succeeds under it: an
+//! admitted call, a non-policy rejection and an on-chain failure all exit 1.
 //!
 //! Every subcommand also takes `--json`, which replaces the prose with a single
 //! machine-readable object per run (field names are documented in README.md)
@@ -167,28 +168,21 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// The process exit code. Under `--expect-blocked` the only success is a
+    /// verified guard `auth_checked` policy block: a transaction that was
+    /// broadcast — whether it then failed on fee, sequence or expiration, or
+    /// was applied — is not the block the caller asked for (issue #688).
     fn exit_code(&self, expect_blocked: bool) -> i32 {
-        match self {
-            Self::SimulationBlocked { policy_block, .. } => {
-                if *policy_block && expect_blocked {
-                    0
-                } else {
-                    1
-                }
-            }
+        let succeeded = match self {
+            Self::SimulationBlocked { policy_block, .. } => *policy_block && expect_blocked,
+            Self::TransactionSuccess { .. } => !expect_blocked,
             Self::SimulationSuccessUnexpectedBlock
             | Self::SendError(_)
             | Self::EmptyHash(_)
-            | Self::TransactionTimeout { .. } => 1,
-            Self::TransactionSuccess { .. } => 0,
-            Self::TransactionFailure { .. } => {
-                if expect_blocked {
-                    0
-                } else {
-                    1
-                }
-            }
-        }
+            | Self::TransactionFailure { .. }
+            | Self::TransactionTimeout { .. } => false,
+        };
+        i32::from(!succeeded)
     }
 }
 
@@ -1201,15 +1195,20 @@ fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i
     let sim = rpc.simulate(&b64_encode_xdr(&env));
     // An unsigned run never establishes admission, whatever the
     // unauthenticated simulation said, so it is `failed` with the symbol that
-    // says why; a signed run takes the simulation's own verdict.
-    let report = if agent.is_some() {
-        simulation_report(&sim)
-    } else {
+    // says why; a signed run takes the simulation's own verdict — unless the
+    // caller expected a block and the policy admitted the call.
+    let error_message = simulation_error_message(&sim);
+    let expect_block_unmet = agent.is_some() && args.expect_blocked && error_message.is_none();
+    let report = if agent.is_none() {
         RunReport::failed("unsigned_simulation")
+    } else if expect_block_unmet {
+        RunReport::failed("expect_block_unmet")
+    } else {
+        simulation_report(&sim)
     };
     let report = args.reporter.complete(report, Some(latest));
 
-    if let Some(message) = simulation_error_message(&sim) {
+    if let Some(message) = error_message {
         let policy_block = is_guard_auth_checked_block(&sim, &args.guard);
         if policy_block {
             args.reporter
@@ -1263,8 +1262,15 @@ fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i
     args.reporter
         .line(format_args!("estimated fee: {fee} stroops"));
     args.reporter.line(format_args!("broadcast: no"));
+    if expect_block_unmet {
+        args.reporter.line(format_args!(
+            "expected a block, but the enforced simulation succeeded"
+        ));
+    }
     args.reporter.emit(&report);
-    if agent.is_some() {
+    if expect_block_unmet {
+        Err(1)
+    } else if agent.is_some() {
         Ok(())
     } else {
         Err(2)
@@ -4247,6 +4253,46 @@ mod tests {
     }
 
     #[test]
+    fn expect_blocked_exits_zero_only_for_a_guard_policy_block() {
+        let blocked = |policy_block| RunOutcome::SimulationBlocked {
+            policy_block,
+            error_code: None,
+            error_message: None,
+            events: None,
+        };
+        let hash = || "deadbeef".to_string();
+        // (outcome, exit code without the flag, exit code with it)
+        for (outcome, plain, expecting_block) in [
+            (blocked(true), 1, 0),
+            (blocked(false), 1, 1),
+            (RunOutcome::SimulationSuccessUnexpectedBlock, 1, 1),
+            (RunOutcome::SendError("tx_bad_seq".into()), 1, 1),
+            (RunOutcome::EmptyHash("no hash".into()), 1, 1),
+            (
+                RunOutcome::TransactionSuccess {
+                    hash: hash(),
+                    status: "SUCCESS".into(),
+                },
+                0,
+                1,
+            ),
+            // Issue #688: an on-chain failure is not a policy block.
+            (
+                RunOutcome::TransactionFailure {
+                    hash: hash(),
+                    result_xdr: None,
+                },
+                1,
+                1,
+            ),
+            (RunOutcome::TransactionTimeout { hash: hash() }, 1, 1),
+        ] {
+            assert_eq!(outcome.exit_code(false), plain, "{outcome:?}");
+            assert_eq!(outcome.exit_code(true), expecting_block, "{outcome:?}");
+        }
+    }
+
+    #[test]
     fn scval_json_renders_128_bit_integers_beyond_64_bits_as_strings() {
         let i128_val = |n: i128| {
             ScVal::I128(Int128Parts {
@@ -4898,7 +4944,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --network-passphrase <pass> Custom network passphrase\n\
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
-             \x20 --expect-blocked            Invert exit code: exit 0 if simulation blocked, 1 if admitted\n\
+             \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call, 1 if admitted or otherwise rejected\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "transfer" => {
@@ -4923,7 +4969,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --network-passphrase <pass> Custom network passphrase\n\
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
-             \x20 --expect-blocked            Expect the transaction to be rejected by policy\n\
+             \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call before broadcast\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "transfer-from" => {
@@ -4949,7 +4995,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --network-passphrase <pass> Custom network passphrase\n\
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
-             \x20 --expect-blocked            Expect the transaction to be rejected by policy\n\
+             \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call before broadcast\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "heartbeat" => {

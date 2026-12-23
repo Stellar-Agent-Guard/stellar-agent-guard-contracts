@@ -477,6 +477,27 @@ fn expect_blocked_rejects_everything_that_is_not_a_policy_block() {
 }
 
 #[test]
+fn expect_blocked_fails_without_submitting_when_the_policy_admits() {
+    let mut preflight = TRANSFER.to_vec();
+    preflight[0] = "preflight";
+    for command in [TRANSFER.to_vec(), preflight] {
+        let (url, requests) = signing_rpc(json!({ "minResourceFee": "100" }));
+        let mut args = command;
+        args.extend(["--json", "--expect-blocked"]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+
+        assert_eq!(code, Some(1), "{}: {stderr}", args[0]);
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["outcome"], "failed", "{value}");
+        assert_eq!(value["reason"], "expect_block_unmet", "{value}");
+        assert!(!requests
+            .lock()
+            .expect("record lock")
+            .contains(&"sendTransaction".to_string()));
+    }
+}
+
+#[test]
 fn check_decodes_the_live_shape_and_survives_malformed_events() {
     let (url, _) = stub_rpc(result_fixture(BLOCKED_LIVE));
     let (stdout, _, code) = run_check(&url, false);

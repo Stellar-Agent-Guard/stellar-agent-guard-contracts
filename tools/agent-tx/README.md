@@ -191,8 +191,8 @@ them treats as success:
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Admitted, or a policy block that `--expect-blocked` expected. |
-| `1` | Blocked by policy, rejected pre-broadcast, or `failed` (`expect_block_unmet`, `submission_failed`, `tx_failed`, `timeout`); also a usage error, in both modes. |
+| `0` | Admitted without `--expect-blocked`; with it, only a verified guard `auth_checked` policy block. |
+| `1` | Blocked by policy, rejected pre-broadcast, or `failed` (`expect_block_unmet`, `submission_failed`, `tx_failed`, `timeout`) — with or without `--expect-blocked`, which only turns a policy block into `0`; also a usage error, in both modes. |
 | `2` | `preflight` without an agent secret: admission is inconclusive (`unsigned_simulation`). |
 | `3` | RPC timeout, transport, or HTTP failure. |
 | `4` | JSON-RPC rejection or an invalid RPC response. |
@@ -444,8 +444,8 @@ succeeds. Use the signed path for an admission verdict.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Signed simulation admitted the call. |
-| `1` | Signed simulation blocked the call; inspect its diagnostic reason. |
+| `0` | Signed simulation admitted the call; under `--expect-blocked`, the guard policy blocked it. |
+| `1` | Signed simulation blocked the call (inspect its diagnostic reason); under `--expect-blocked`, the call was admitted or was rejected for a non-policy reason. |
 | `2` | Unsigned simulation; admission is inconclusive. |
 
 The preflight implementation only reads ledger state and invokes `simulateTransaction`; its RPC interface has no transaction-submission method. It does not increment the account sequence or broadcast a transaction.
@@ -474,8 +474,10 @@ appears.
 
 RPC transport failures, HTTP failures, JSON-RPC rejections, and simulation-level
 transaction rejections are reported as distinct outcomes. `--expect-blocked`
-returns success only when the simulation contains a guard `auth_checked` block;
-other transaction failures are not treated as policy denials.
+returns success only when the simulation contains a guard `auth_checked` block.
+Any other failure — a fee, sequence or expiration error, a refused submission, or
+a transaction that fails on-chain — exits `1`, so a script never mistakes a
+broken run for an enforced policy.
 
 ## Planned: generic `invoke` subcommand (scenario 7)
 
