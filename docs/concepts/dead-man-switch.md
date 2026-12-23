@@ -46,21 +46,37 @@ This means:
 
 ### Reversal path (admin-only)
 
-The admin's `unfreeze()` function is the reversal path:
+The admin's `unfreeze()` function is the reversal path. This snippet mirrors the current implementation (see [`unfreeze` in `src/lib.rs`](../../src/lib.rs) and [SPEC §5](../../SPEC.md#5-dead-man-switch--precise-definition)):
 
 ```rust
 pub fn unfreeze(env: Env) {
     let admin = Self::admin_or_panic(&env);
     persist_set(&env, &DataKey::AdminFrozen, &false);
     let now = env.ledger().timestamp();
+    let last = persist_get::<u64>(&env, &DataKey::LastHeartbeat).unwrap_or(0);
+    let rearmed_dms = last != now;
     persist_set(&env, &DataKey::LastHeartbeat, &now);
-    emit_unfrozen(&env, &admin);
+    emit_unfrozen(&env, &admin, rearmed_dms);
+}
+```
+
+The helper publishes the `EventUnfrozen` payload, which carries both `by` and `rearmed_dms`:
+
+```rust
+fn emit_unfrozen(env: &Env, by: &Address, rearmed_dms: bool) {
+    EventUnfrozen {
+        by: by.clone(),
+        rearmed_dms,
+    }
+    .publish(env);
 }
 ```
 
 `unfreeze` does two things:
 1. Clears the `AdminFrozen` flag.
 2. Sets `LastHeartbeat = now` — the admin's signature is the liveness attestation that revives the account.
+
+`rearmed_dms` reports whether that second write changed the clock: `true` means `LastHeartbeat` changed (the dead-man clock was re-armed), and `false` means it already equaled `now` (the DMS was fresh; only the admin brake was released).
 
 After `unfreeze`, a subsequently-heartbeating agent keeps the account alive from there.
 
