@@ -24,11 +24,20 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32v1-none
-          components: clippy, rustfmt
+      # Same pin as CI: the Futurenet smoke test must exercise the compiler
+      # recorded in rust-toolchain.toml, not a moving stable channel (issue #67).
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
+          if [[ -z "$channel" ]]; then
+            echo "rust-toolchain.toml declares no [toolchain] channel" >&2
+            exit 1
+          fi
+          echo "Pinned channel: $channel"
+          rustup toolchain install "$channel" --profile minimal --no-self-update \
+            --target wasm32v1-none --component clippy --component rustfmt
+          rustc --version
 
       - name: Install Stellar CLI
         uses: stellar/stellar-cli@v30.0.1
@@ -42,7 +51,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          # Include rust-toolchain.toml so a pin bump never restores a target
+          # directory built by the previous compiler.
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Format check
         run: cargo fmt --check
