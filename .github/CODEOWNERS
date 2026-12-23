@@ -2,12 +2,15 @@
 #
 # Changes to policy semantics or the auth path have real financial blast radius
 # (CONTRIBUTING's opening warning), so a README typo and an engine change must
-# not receive the same review. The enforcement path and the CI/security files
-# themselves are owned by the maintainer and require an approving review from a
-# security-literate reviewer — encoded here, not left to memory.
+# not receive the same review. The enforcement path, the signing/release
+# tooling, the verification scripts, the specification, and the CI/security
+# files themselves are owned by the maintainer and require an approving review
+# from a security-literate reviewer — encoded here, not left to memory.
 #
 # GitHub uses the last matching pattern; every entry names the same owner, so
-# overlap is intentional and harmless.
+# overlap is intentional and harmless. Broad directory rules come first and
+# narrower file rules come after, so a later rule always resolves to the same
+# owner as the earlier one.
 
 # Core contract enforcement path (__check_auth, policy engine, rolling window,
 # dead-man switch, admin controls).
@@ -22,3 +25,21 @@ src/types.rs @aigbagbobila
 # CI/CD workflows (the gate enforcing this review) and the security policy.
 .github/workflows/ @aigbagbobila
 SECURITY.md @aigbagbobila
+
+# Security-sensitive tooling, verification scripts, and test/bench harnesses.
+tools/agent-tx/ @aigbagbobila
+benches/ @aigbagbobila
+fuzz/ @aigbagbobila
+scripts/ @aigbagbobila
+
+# Specification and test fixtures (testnet proof plan and evidence).
+/SPEC.md @aigbagbobila
+tests/fixtures/ @aigbagbobila
+
+# Root manifests and pinned build/tooling configuration.
+/Cargo.toml @aigbagbobila
+/Cargo.lock @aigbagbobila
+/rust-toolchain.toml @aigbagbobila
+/deny.toml @aigbagbobila
+/policy.schema.json @aigbagbobila
+/decision-table.json @aigbagbobila

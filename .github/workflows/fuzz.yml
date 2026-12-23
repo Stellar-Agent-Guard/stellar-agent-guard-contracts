@@ -23,8 +23,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@nightly
+      # Nightly is pinned by date so fuzz smoke runs are reproducible; the
+      # policy is documented in rust-toolchain.toml. Bump both fuzz jobs and
+      # the ci.yml nightly pin together.
+      - name: Install pinned nightly
+        uses: dtolnay/rust-toolchain@master
         id: toolchain
+        with:
+          toolchain: nightly-2026-12-01
 
       # Issue #632: cache the fuzz crate's dependency downloads so repeated runs
       # are shorter. The key includes every input that can change the resolved
@@ -47,6 +53,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             fuzz/target
+          # `cachekey` hashes the installed rustc version, so changing the
+          # pinned nightly date changes the key; rust-toolchain.toml is also
+          # included for the workspace pin.
           key: ${{ runner.os }}-fuzz-v2-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/Cargo.toml', 'rust-toolchain.toml') }}
 
       # Before the smoke test, but after the cache: the install reuses the
@@ -55,7 +64,7 @@ jobs:
         run: cargo install cargo-fuzz --locked
 
       - name: Run bounded check-auth smoke test
-        run: cargo +nightly fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
+        run: cargo +${{ steps.toolchain.outputs.name }} fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
 
   # Issue #607: time-based emergency paths get bounded malformed-input
   # pressure too. The target also asserts the account-gate precedence, so a
@@ -65,8 +74,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install pinned nightly
+        uses: dtolnay/rust-toolchain@master
+        id: toolchain
+        with:
+          toolchain: nightly-2026-12-01
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
       - name: Run bounded heartbeat smoke test
-        run: cargo +nightly fuzz run heartbeat_input --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096
+        run: cargo +${{ steps.toolchain.outputs.name }} fuzz run heartbeat_input --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096

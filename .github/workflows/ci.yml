@@ -159,17 +159,23 @@ jobs:
 
       - name: Agent submission tool build (tools/agent-tx)
         run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml
-      - name: Install nightly for cargo-fuzz
-        uses: dtolnay/rust-toolchain@nightly
+      # Nightly is pinned by date so the fuzz smoke is reproducible; the policy
+      # is documented in rust-toolchain.toml. Keep this date in sync with
+      # .github/workflows/fuzz.yml.
+      - name: Install pinned nightly for cargo-fuzz
+        uses: dtolnay/rust-toolchain@master
+        id: nightly
+        with:
+          toolchain: nightly-2026-12-01
 
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
       - name: Seed valid PolicyConfig corpus
-        run: cargo +nightly run --manifest-path fuzz/Cargo.toml --bin seed-policy-config
+        run: cargo +${{ steps.nightly.outputs.name }} run --manifest-path fuzz/Cargo.toml --bin seed-policy-config
 
       - name: Fuzz PolicyConfig decoding and validation
-        run: cargo +nightly fuzz run policy_config_deserialization -- -max_total_time=60 -max_len=4096
+        run: cargo +${{ steps.nightly.outputs.name }} fuzz run policy_config_deserialization -- -max_total_time=60 -max_len=4096
 
       - name: Preserve fuzz crash reproducers
         if: failure()
