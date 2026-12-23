@@ -140,6 +140,10 @@ jobs:
       - name: Verify documentation reachability
         run: scripts/verify-docs-reachability.sh
 
+      # Issue #744: deny-list CI check for SPEC coverage of Error variants.
+      - name: SPEC coverage (deny-list)
+        run: ./scripts/check-spec-coverage.sh
+
       # Issue #331: README, SPEC §2 and docs/enforcement-scope.md deliberately
       # duplicate the enforcement-scope paragraph for three audiences. This
       # gate keeps the copies word-for-word identical instead of relying on
