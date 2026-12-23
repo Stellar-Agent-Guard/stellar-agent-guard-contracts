@@ -140,7 +140,7 @@ jobs:
         run: bash scripts/check-wasm-panic-strings.sh
 
       - name: Verify README claims
-        run: scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
+        run: bash scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
 
       - name: Verify documentation reachability
         run: scripts/verify-docs-reachability.sh
