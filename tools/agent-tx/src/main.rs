@@ -4298,13 +4298,13 @@ mod tests {
 
 fn map_submission_error(err_str: &str) -> String {
     if err_str.contains("tx_insufficient_fee") || err_str.contains("insufficient") {
-        "Submission failed due to insufficient fee (tx_insufficient_fee). Fix: Resubmit with a higher fee or use --fee-multiplier <VAL> (see README.md Troubleshooting).".into()
+        "Submission failed due to insufficient fee (tx_insufficient_fee). Fix: Resubmit with a higher inclusion fee using --inclusion-fee <stroops> (see README.md Troubleshooting).".into()
     } else if err_str.contains("tx_bad_seq") || err_str.contains("seq") {
         "Submission failed due to sequence number collision/mismatch (tx_bad_seq). Fix: Ensure account sequence is up-to-date and resubmit (see README.md Troubleshooting).".into()
     } else if err_str.contains("tx_too_early") {
         "Submission failed because transaction is too early (tx_too_early). Fix: Wait for the next ledger or check node time sync (see README.md Troubleshooting).".into()
     } else if err_str.contains("tx_late_expiration") {
-        "Submission failed because transaction/signature expiration passed (tx_late_expiration). Fix: Increase signature expiration ledger delta --sig-expiration-ledgers <VAL> (see README.md Troubleshooting).".into()
+        "Submission failed because transaction/signature expiration passed (tx_late_expiration). Fix: Resubmit or re-run the command so a fresh expiration is built from the current ledger; agent-tx uses latest ledger + 10000 and has no expiration flag (see README.md Troubleshooting).".into()
     } else {
         format!("Submission failed: {err_str}. Refer to README.md Troubleshooting section for exact remediation flags.")
     }
@@ -4825,7 +4825,7 @@ fn tool_help() -> String {
          \x20                                   the fields are documented in the\n\
          \x20                                   tools/agent-tx/README.md\n\
          Preflight exit codes: 0=admitted, 1=blocked (signed simulation), 2=unsigned/inconclusive.\n\
-         Troubleshooting: See README.md 'Troubleshooting — Submission Errors' table for error mapping and concrete fix flags (--fee-multiplier, etc.).\n\
+         Troubleshooting: See README.md 'Troubleshooting — Submission Errors' table for error mapping and concrete fix flags (--inclusion-fee, etc.).\n\
          The stellar CLI cannot sign auth entries for contract addresses; use agent-tx for heartbeat calls (see tools/agent-tx/README.md).",
         Network::Mainnet.rpc_url(),
         Network::Futurenet.rpc_url(),
