@@ -8,7 +8,7 @@ If the agent stops operating (lost key, dead process, operator disappearance), t
 
 ### Heartbeat
 
-The `heartbeat()` function is the agent's liveness signal. It records `LastHeartbeat = now` and emits an `EventHeartbeat`. It is the only self-call the policy allows (see [heartbeat](../functions/heartbeat.md)).
+The `heartbeat()` function is the agent's liveness signal. It records `LastHeartbeat = now` and emits an `EventHeartbeat`. It is admitted through the fixed self-call allowlist in [SPEC §6.1](../../SPEC.md#61-self-calls), which also admits `self_lock`; any other self-function is blocked with `SelfFunctionNotAllowed` (see [heartbeat](../functions/heartbeat.md)).
 
 ### Grace period
 
@@ -113,12 +113,12 @@ t=80:    transfer → Blocked (80 - 10 = 70 > 60, HeartbeatExpired)
 t=80:    heartbeat → Blocked (heartbeat after grace expired)
 t=80:    admin unfreeze() → LastHeartbeat = 80, AdminFrozen = false
 t=85:    heartbeat → Allowed (agent keeps it alive)
-t=150:   transfer → Allowed (150 - 85 = 65 < 60? No — wait, 65 > 60)
-         → Actually blocked again unless another heartbeat
+t=150:   transfer → Blocked (150 - 85 = 65 > 60, HeartbeatExpired)
+         → Needs another heartbeat within grace to stay active
 ```
 
 ## Relationship to other gates
 
-The dead-man switch check is **rule #2** in the decision table (see [Architecture](../architecture.md)), evaluated after admin freeze but before pause and active window. It applies to **every** call the account makes — SAC transfers, protocol calls, and even `heartbeat` itself.
+The dead-man switch check is **rule #3** in the decision table (see [Architecture](../architecture.md)), evaluated after admin freeze but before pause and active window. It applies to **every** call the account makes — SAC transfers, protocol calls, and even `heartbeat` itself.
 
 This means: if the grace has expired, the agent cannot heartbeat its way out. Only the admin can revive the account.

@@ -403,7 +403,7 @@ write that installs the new one; policy, window, heartbeat, freeze state, and
 ```rust
 pub fn heartbeat(env: Env)
 ```
-The only self-call the policy allows. A valid caller is the **registered agent key and
+Admitted through the fixed self-call allowlist in [SPEC §6.1](SPEC.md#61-self-calls). A valid caller is the **registered agent key and
 nothing else**: `heartbeat` does `require_auth` on the contract itself, so it routes
 through `__check_auth`, which verifies the agent's Ed25519 signature over the auth
 payload. It records `LastHeartbeat = now` and emits `EventHeartbeat`. A heartbeat arriving

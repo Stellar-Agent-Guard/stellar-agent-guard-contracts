@@ -1065,7 +1065,7 @@ mod tests {
     }
 
     /// Issue #306: `self_lock` is admitted through the fixed §6.1 self-call
-    /// allowlist; every other non-heartbeat self-function stays denied.
+    /// allowlist; every other self-function stays denied.
     #[test]
     fn self_lock_is_an_admitted_self_call() {
         let env = Env::default();

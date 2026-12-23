@@ -29,13 +29,16 @@ new, long-lived authority?**
 
 - `heartbeat()` self-calls `require_auth(env.current_contract_address())`, so it routes
   through `__check_auth` and is verified against the single registered `AgentPubkey`.
-- `__check_auth` already distinguishes a heartbeat self-call from every other call:
-  `ParsedCall::SelfCall { fname }` is matched at `src/engine.rs:194` and only `heartbeat`
-  is permitted as a self-call.
+- `__check_auth` already distinguishes a self-call from every other call:
+  `parse_call_with_symbols` classifies a context whose contract is the guarded account as
+  `ParsedCall::SelfCall { fname }`, and the `ParsedCall::SelfCall` match arm in
+  `decide_inner` admits only `heartbeat` and `self_lock` (SPEC §6.1). `self_lock` only sets
+  `AdminFrozen` and moves no funds; any other self-function is blocked with
+  `SelfFunctionNotAllowed`.
 - The registered signer is `type Signature = BytesN<64>` — **exactly one key**. Registering a
   distinct heartbeat key therefore requires multi-key support, which is v2 (#2, refined in
   [Multi-Sig Threshold Models](multi-sig-threshold-models.md)).
-- Because rule #2 is evaluated on every authorization, a heartbeat arriving **after** grace
+- Because rule #3 is evaluated on every authorization, a heartbeat arriving **after** grace
   has lapsed is rejected (`HeartbeatExpired`). Silence cannot self-revive; only the admin's
   `unfreeze()` can, and `unfreeze()` itself sets `LastHeartbeat = now`.
 
@@ -52,8 +55,10 @@ entirely heartbeat self-calls — i.e. the batch-level condition, not per-contex
 batch that pairs a heartbeat with a transfer must be authorized by the agent key.
 
 **Feasibility — yes at the classifier, no at the signer.** The engine can already tell a
-heartbeat self-call apart (`ParsedCall::SelfCall`, `src/engine.rs:88/194`), so the scoping
-rule is expressible without new host primitives. But v1 holds one `AgentPubkey`, so the key
+self-call apart: `parse_call_with_symbols` produces `ParsedCall::SelfCall`, and the
+`ParsedCall::SelfCall` arm in `decide_inner` decides which self-functions are admitted
+(SPEC §6.1). The current engine admits `heartbeat` and `self_lock`, so the heartbeat-only
+scoping rule is expressible without new host primitives. But v1 holds one `AgentPubkey`, so the key
 cannot be registered until #2's multi-key decision lands. This candidate does not add
 information about the agent; it adds a **second attestor with a strictly weaker but real
 authority: the power to indefinitely postpone the DMS freeze.**
