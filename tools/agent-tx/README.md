@@ -458,7 +458,7 @@ non-broadcasting `preflight` command. See the repository README for the
 submission error mapping and troubleshooting guidance.
 
 `transfer-from` constructs the token call in the exact order
-`transfer_from(from, spender, to, amount)`. It requires `--from`; the guard is
+`transfer_from(spender, from, to, amount)`. It requires `--from`; the guard is
 the spender and receives the signed authorization, while `--to` and `--amount`
 occupy argument positions 2 and 3. The token must already have an allowance for
 the guard as spender. This command uses the same simulate, sign, and submit flow
