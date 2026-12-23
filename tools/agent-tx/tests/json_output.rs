@@ -1,10 +1,11 @@
-//! End-to-end shape of the `--json` output mode (issue #390).
+//! End-to-end shape of the `--json` output mode (issues #390, #705) plus CLI
+//! error/offline behavior checks (issues #704, #706).
 //!
-//! The unit tests in `src/main.rs` pin what a verdict maps to; these run the
-//! built binary against a loopback RPC stub and pin what actually reaches each
-//! stream — one JSON object on stdout under `--json` (prose preserved on
-//! stderr), and the untouched prose on stdout without it, which is the
-//! guarantee the fixtures prose depends on.
+//! The unit tests in `src/main.rs` pin internal parsing and mapping; these
+//! execute the compiled binary against a loopback RPC stub and pin what
+//! reaches stdout and stderr — one JSON object on stdout under `--json`
+//! (with prose isolated to stderr) for `check`, `preflight`, `transfer`,
+//! `status`, and `verify`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -12,24 +13,34 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use stellar_xdr::*;
 
 /// The binary under test, built by cargo before this test target runs.
 const BIN: &str = env!("CARGO_BIN_EXE_agent-tx");
 const VALID_GUARD: &str = "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7";
 const VALID_TOKEN: &str = "CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7";
 const VALID_RECIPIENT: &str = "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX";
+const VALID_SECRET: &str = "SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4";
+const PASSPHRASE: &str = "Test SDF Network ; September 2015";
+const NO_POLICY_DIGEST_HEX: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// A loopback JSON-RPC stub that answers every request with `result` and
-/// records the `method` of each one, so a test can assert both what the binary
-/// was told and what it did with it.
-fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+fn b64_xdr<T: WriteXdr>(value: &T) -> String {
+    value.to_xdr_base64(Limits::none()).expect("XDR encode")
+}
+
+/// A loopback JSON-RPC stub that routes requests through `responder`,
+/// recording the RPC `method` of each call.
+fn stub_rpc_with<F>(responder: F) -> (String, Arc<Mutex<Vec<String>>>)
+where
+    F: Fn(&str, usize, &Value) -> Value + Send + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
     let url = format!("http://{}", listener.local_addr().expect("local addr"));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&requests);
     std::thread::spawn(move || {
-        // A bounded loop: the server must not outlive the test binary.
-        for _ in 0..8 {
+        for idx in 0..16 {
             let Ok((mut stream, _)) = listener.accept() else {
                 return;
             };
@@ -50,13 +61,18 @@ fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
             }
             let mut body = vec![0u8; content_length];
-            if header_reader.read_exact(&mut body).is_ok() {
-                let method = serde_json::from_slice::<Value>(&body)
-                    .ok()
-                    .and_then(|value| value["method"].as_str().map(str::to_string))
-                    .unwrap_or_default();
-                served.lock().expect("record lock").push(method);
-            }
+            let req_json = if header_reader.read_exact(&mut body).is_ok() {
+                serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            let method = req_json["method"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            served.lock().expect("record lock").push(method.clone());
+
+            let result = responder(&method, idx, &req_json["params"]);
             let payload = json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
@@ -70,10 +86,195 @@ fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
     (url, requests)
 }
 
+/// Fixed-result loopback stub matching the original `check` helpers.
+fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+    stub_rpc_with(move |_, _, _| result.clone())
+}
+
+fn account_entry_xdr(seq: i64) -> String {
+    let ScAddress::Account(account_id) = VALID_RECIPIENT.parse().expect("valid account") else {
+        unreachable!();
+    };
+    b64_xdr(&LedgerEntryData::Account(AccountEntry {
+        account_id,
+        balance: 0,
+        seq_num: SequenceNumber(seq),
+        num_sub_entries: 0,
+        inflation_dest: None,
+        flags: 0,
+        home_domain: StringM::default(),
+        thresholds: Thresholds([1, 0, 0, 0]),
+        signers: VecM::default(),
+        ext: AccountEntryExt::V0,
+    }))
+}
+
+fn sim_tx_data_xdr() -> String {
+    b64_xdr(&SorobanTransactionData {
+        resources: SorobanResources {
+            footprint: LedgerFootprint {
+                read_only: VecM::default(),
+                read_write: VecM::default(),
+            },
+            instructions: 1_000,
+            disk_read_bytes: 128,
+            write_bytes: 64,
+        },
+        resource_fee: 100,
+        ext: SorobanTransactionDataExt::V0,
+    })
+}
+
+fn blocked_event_xdr(reason: &str) -> String {
+    let topics = VecM::try_from(vec![
+        ScVal::Symbol(ScSymbol("event_auth_checked".try_into().unwrap())),
+        ScVal::Symbol(ScSymbol("blocked".try_into().unwrap())),
+        ScVal::Symbol(ScSymbol(reason.try_into().unwrap())),
+    ])
+    .unwrap();
+    b64_xdr(&DiagnosticEvent {
+        in_successful_contract_call: false,
+        event: ContractEvent {
+            ext: ExtensionPoint::V0,
+            contract_id: None,
+            type_: ContractEventType::Diagnostic,
+            body: ContractEventBody::V0(ContractEventV0 {
+                topics,
+                data: ScVal::Void,
+            }),
+        },
+    })
+}
+
+fn data_key_scval(variant: &str) -> ScVal {
+    ScVal::Vec(Some(ScVec(
+        VecM::try_from(vec![ScVal::Symbol(ScSymbol(variant.try_into().unwrap()))]).unwrap(),
+    )))
+}
+
+fn contract_data_entry_xdr(guard: &ScAddress, key: ScVal, val: ScVal) -> String {
+    b64_xdr(&LedgerEntryData::ContractData(ContractDataEntry {
+        ext: ExtensionPoint::V0,
+        contract: guard.clone(),
+        key,
+        durability: ContractDataDurability::Persistent,
+        val,
+    }))
+}
+
+fn instance_entry_xdr(
+    guard: &ScAddress,
+    initialized: bool,
+    admin: Option<&str>,
+    agent_pubkey: Option<[u8; 32]>,
+    policy_version: Option<u32>,
+) -> String {
+    let mut map_entries = vec![ScMapEntry {
+        key: data_key_scval("Initialized"),
+        val: ScVal::Bool(initialized),
+    }];
+    if let Some(admin_str) = admin {
+        let addr: ScAddress = admin_str.parse().expect("admin address");
+        map_entries.push(ScMapEntry {
+            key: data_key_scval("Admin"),
+            val: ScVal::Address(addr),
+        });
+    }
+    if let Some(pk) = agent_pubkey {
+        map_entries.push(ScMapEntry {
+            key: data_key_scval("AgentPubkey"),
+            val: ScVal::Bytes(ScBytes(VecM::try_from(pk.to_vec()).unwrap())),
+        });
+    }
+    if let Some(ver) = policy_version {
+        map_entries.push(ScMapEntry {
+            key: data_key_scval("PolicyVersion"),
+            val: ScVal::U32(ver),
+        });
+    }
+    contract_data_entry_xdr(
+        guard,
+        ScVal::LedgerKeyContractInstance,
+        ScVal::ContractInstance(ScContractInstance {
+            executable: ContractExecutable::Wasm(Hash([0u8; 32])),
+            storage: Some(ScMap(VecM::try_from(map_entries).unwrap())),
+        }),
+    )
+}
+
+fn status_scval(has_policy: bool, policy_revision: u32, window_remaining: Option<i128>) -> String {
+    let window_val = match window_remaining {
+        Some(amt) => ScVal::I128(Int128Parts {
+            lo: amt as u64,
+            hi: (amt >> 64) as i64,
+        }),
+        None => ScVal::Void,
+    };
+    let entries = vec![
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("admin_frozen".try_into().unwrap())),
+            val: ScVal::Bool(false),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("dms_grace_secs".try_into().unwrap())),
+            val: ScVal::U64(60),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("has_policy".try_into().unwrap())),
+            val: ScVal::Bool(has_policy),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("heartbeat_expired".try_into().unwrap())),
+            val: ScVal::Bool(false),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("heartbeat_expires_at".try_into().unwrap())),
+            val: ScVal::U64(1_060),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("last_heartbeat".try_into().unwrap())),
+            val: ScVal::U64(1_000),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("now".try_into().unwrap())),
+            val: ScVal::U64(1_020),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("outside_active_window".try_into().unwrap())),
+            val: ScVal::Bool(false),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("paused".try_into().unwrap())),
+            val: ScVal::Bool(false),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("policy_revision".try_into().unwrap())),
+            val: ScVal::U32(policy_revision),
+        },
+        ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("window_remaining".try_into().unwrap())),
+            val: window_val,
+        },
+    ];
+    b64_xdr(&ScVal::Map(Some(ScMap(VecM::try_from(entries).unwrap()))))
+}
+
+fn run_bin(args: &[&str]) -> (String, String, Option<i32>) {
+    let output = Command::new(BIN)
+        .args(args)
+        .env_remove("AGENT_SECRET")
+        .output()
+        .expect("agent-tx runs");
+    (
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+        output.status.code(),
+    )
+}
+
 /// Run `agent-tx check` against the stub and return its streams verbatim.
 fn run_check(url: &str, json: bool) -> (String, String, Option<i32>) {
-    let mut command = Command::new(BIN);
-    command.args([
+    let mut args = vec![
         "check",
         "--guard",
         VALID_GUARD,
@@ -88,22 +289,12 @@ fn run_check(url: &str, json: bool) -> (String, String, Option<i32>) {
         // A custom endpoint needs an explicit passphrase; this is the testnet
         // one, but the URL is not a preset so the object carries no `network`.
         "--network-passphrase",
-        "Test SDF Network ; September 2015",
-    ]);
+        PASSPHRASE,
+    ];
     if json {
-        command.arg("--json");
+        args.push("--json");
     }
-    let output = command
-        // A stale AGENT_SECRET in the caller's environment would be validated
-        // as a flag value and fail the run; the test must control its inputs.
-        .env_remove("AGENT_SECRET")
-        .output()
-        .expect("agent-tx runs");
-    (
-        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
-        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
-        output.status.code(),
-    )
+    run_bin(&args)
 }
 
 #[test]
@@ -215,4 +406,529 @@ fn the_registry_subcommands_refuse_the_flag_rather_than_ignoring_it() {
             .is_empty(),
         "a rejected flag prints nothing to stdout"
     );
+}
+
+// ── `preflight --json` coverage (issue #705) ────────────────────────────────
+
+#[test]
+fn preflight_json_shape_covers_allowed_blocked_and_unsigned_paths() {
+    // 1. Allowed signed preflight
+    let account_xdr = account_entry_xdr(41);
+    let (url, _) = stub_rpc_with(move |method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account_xdr }] }),
+        "getLatestLedger" => json!({ "sequence": 456 }),
+        "simulateTransaction" => json!({ "minResourceFee": "200" }),
+        "getFeeStats" => json!({ "inclusionFee": { "mode": "100" } }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "preflight",
+        "--guard",
+        VALID_GUARD,
+        "--asset",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "10",
+        "--agent-secret",
+        VALID_SECRET,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["outcome"], "allowed");
+    assert_eq!(value["ledger"], 456);
+    assert!(value.get("reason").is_none(), "{value}");
+    assert!(value.get("tx_hash").is_none(), "{value}");
+    assert!(value.get("network").is_none(), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 2, "{value}");
+    assert!(stderr.contains("send=no (preflight only)"), "{stderr}");
+    assert!(stderr.contains("RESULT: ALLOWED (preflight only)"), "{stderr}");
+
+    // 2. Blocked signed preflight
+    let account_xdr = account_entry_xdr(41);
+    let blocked_xdr = blocked_event_xdr("window_cap_exceeded");
+    let (url, _) = stub_rpc_with(move |method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account_xdr }] }),
+        "getLatestLedger" => json!({ "sequence": 457 }),
+        "simulateTransaction" => json!({
+            "error": {
+                "code": "simulation",
+                "message": "auth_checked: window_cap_exceeded",
+                "data": { "events": [{ "xdr": blocked_xdr }] }
+            }
+        }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "preflight",
+        "--guard",
+        VALID_GUARD,
+        "--asset",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "10",
+        "--agent-secret",
+        VALID_SECRET,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["outcome"], "blocked");
+    assert_eq!(value["reason"], "window_cap_exceeded");
+    assert_eq!(value["ledger"], 457);
+    assert!(value.get("tx_hash").is_none(), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 3, "{value}");
+    assert!(stderr.contains("BLOCKED"), "{stderr}");
+
+    // 3. Unsigned preflight -> failed (`unsigned_simulation`), exit code 2
+    let guard: ScAddress = VALID_GUARD.parse().unwrap();
+    let inst_xdr = instance_entry_xdr(
+        &guard,
+        true,
+        Some(VALID_RECIPIENT),
+        Some([7u8; 32]),
+        Some(1),
+    );
+    let account_xdr = account_entry_xdr(41);
+    let (url, _) = stub_rpc_with(move |method, idx, _| match method {
+        "getLedgerEntries" if idx == 0 => json!({ "entries": [{ "xdr": inst_xdr }] }),
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account_xdr }] }),
+        "getLatestLedger" => json!({ "sequence": 458 }),
+        "simulateTransaction" => json!({ "minResourceFee": "200" }),
+        "getFeeStats" => json!({ "inclusionFee": { "mode": "100" } }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "preflight",
+        "--guard",
+        VALID_GUARD,
+        "--asset",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "10",
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["outcome"], "failed");
+    assert_eq!(value["reason"], "unsigned_simulation");
+    assert_eq!(value["ledger"], 458);
+    assert!(value.get("tx_hash").is_none(), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 3, "{value}");
+    assert!(stderr.contains("RESULT: INDETERMINATE"), "{stderr}");
+}
+
+// ── `transfer --json` coverage (issue #705) ─────────────────────────────────
+
+#[test]
+fn transfer_json_shape_covers_blocked_and_confirmed_paths() {
+    // 1. Blocked pre-broadcast transfer: no `sendTransaction`, no `tx_hash`, no prose on stdout.
+    let account_xdr = account_entry_xdr(10);
+    let blocked_xdr = blocked_event_xdr("recipient_not_allowed");
+    let (url, requests) = stub_rpc_with(move |method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account_xdr }] }),
+        "getLatestLedger" => json!({ "sequence": 788 }),
+        "simulateTransaction" => json!({
+            "error": {
+                "code": "simulation",
+                "message": "auth_checked: recipient_not_allowed",
+                "data": { "events": [{ "xdr": blocked_xdr }] }
+            }
+        }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "transfer",
+        "--guard",
+        VALID_GUARD,
+        "--token",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "25",
+        "--agent-secret",
+        VALID_SECRET,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["outcome"], "blocked");
+    assert_eq!(value["reason"], "recipient_not_allowed");
+    assert_eq!(value["ledger"], 788);
+    assert!(value.get("tx_hash").is_none(), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 3, "{value}");
+    assert!(stderr.contains("BLOCKED"), "{stderr}");
+    assert!(
+        !requests
+            .lock()
+            .unwrap()
+            .contains(&"sendTransaction".to_string()),
+        "blocked transfer must not submit"
+    );
+
+    // 2. Confirmed transfer: submits and returns single JSON object with `tx_hash`,
+    //    moving `MACHINE_OUTPUT` and human prose onto stderr.
+    let account_xdr = account_entry_xdr(10);
+    let tx_data = sim_tx_data_xdr();
+    let expected_hash = "4c5759298c0364b01d386a5935b964532b04978ea595d96d904d9011f58d64b8";
+    let (url, _) = stub_rpc_with(move |method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account_xdr }] }),
+        "getLatestLedger" => json!({ "sequence": 789 }),
+        "simulateTransaction" => json!({
+            "minResourceFee": "200",
+            "transactionData": tx_data
+        }),
+        "getFeeStats" => json!({ "inclusionFee": { "mode": "100" } }),
+        "sendTransaction" => json!({ "hash": expected_hash, "status": "PENDING" }),
+        "getTransaction" => json!({ "status": "SUCCESS" }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "transfer",
+        "--guard",
+        VALID_GUARD,
+        "--token",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "25",
+        "--agent-secret",
+        VALID_SECRET,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    assert!(!stdout.contains("MACHINE_OUTPUT"), "{stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["outcome"], "allowed");
+    assert_eq!(value["tx_hash"], expected_hash);
+    assert_eq!(value["ledger"], 789);
+    assert!(value.get("reason").is_none(), "{value}");
+    assert_eq!(value.as_object().unwrap().len(), 3, "{value}");
+    assert!(stderr.contains("MACHINE_OUTPUT:"), "{stderr}");
+    assert!(stderr.contains("RESULT: ALLOWED"), "{stderr}");
+}
+
+// ── `status --json` coverage (issue #705) ───────────────────────────────────
+
+#[test]
+fn status_json_shape_covers_installed_and_missing_policy() {
+    let guard: ScAddress = VALID_GUARD.parse().unwrap();
+
+    // 1. Policy installed
+    let policy_map = ScVal::Map(Some(ScMap(
+        VecM::try_from(vec![ScMapEntry {
+            key: ScVal::Symbol(ScSymbol("dms_grace_secs".try_into().unwrap())),
+            val: ScVal::U64(60),
+        }])
+        .unwrap(),
+    )));
+    let policy_entry = contract_data_entry_xdr(&guard, data_key_scval("Policy"), policy_map);
+    let frozen_entry =
+        contract_data_entry_xdr(&guard, data_key_scval("AdminFrozen"), ScVal::Bool(false));
+    let hb_entry =
+        contract_data_entry_xdr(&guard, data_key_scval("LastHeartbeat"), ScVal::U64(950));
+    let (url, _) = stub_rpc_with(move |method, _, _| match method {
+        "getLedgerEntries" => json!({
+            "entries": [
+                { "xdr": policy_entry },
+                { "xdr": frozen_entry },
+                { "xdr": hb_entry },
+            ]
+        }),
+        "getLatestLedger" => json!({ "sequence": 1_000 }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "status",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stderr.is_empty(), "status writes no extra prose: {stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["has_policy"], true);
+    assert_eq!(value["admin_frozen"], false);
+    assert_eq!(value["heartbeat_expired"], false);
+    assert_eq!(value["last_heartbeat"], 950);
+    assert_eq!(value["now"], 1_000);
+    assert_eq!(value.as_object().unwrap().len(), 5, "{value}");
+
+    // 2. Missing policy (empty ledger entries)
+    let (url, _) = stub_rpc_with(|method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [] }),
+        "getLatestLedger" => json!({ "sequence": 1_005 }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "status",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["has_policy"], false);
+    assert_eq!(value["admin_frozen"], false);
+    assert_eq!(value["heartbeat_expired"], false);
+    assert_eq!(value["last_heartbeat"], 0);
+    assert_eq!(value["now"], 1_005);
+    assert_eq!(value.as_object().unwrap().len(), 5, "{value}");
+}
+
+// ── `verify --json` coverage (issue #705) ───────────────────────────────────
+
+#[test]
+fn verify_json_shape_covers_installed_and_missing_policy() {
+    let guard: ScAddress = VALID_GUARD.parse().unwrap();
+
+    // 1. Policy installed
+    let sim_status = status_scval(true, 2, Some(500));
+    let policy_digest = b64_xdr(&ScVal::Bytes(ScBytes(
+        VecM::try_from(vec![0xabu8; 32]).unwrap(),
+    )));
+    let inst = instance_entry_xdr(
+        &guard,
+        true,
+        Some(VALID_RECIPIENT),
+        Some([0xcdu8; 32]),
+        Some(2),
+    );
+    let (url, _) = stub_rpc_with(move |method, idx, _| match method {
+        "simulateTransaction" if idx == 0 => json!({ "results": [{ "xdr": sim_status }] }),
+        "simulateTransaction" => json!({ "results": [{ "xdr": policy_digest }] }),
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": inst }] }),
+        "getLatestLedger" => json!({ "sequence": 1_020 }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "verify",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    assert!(stderr.is_empty(), "verify writes no extra prose: {stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["guard"], VALID_GUARD);
+    assert_eq!(value["ledger"], 1_020);
+    assert_eq!(value["initialized"], true);
+    assert_eq!(value["admin"], VALID_RECIPIENT);
+    assert_eq!(value["agent_pubkey"], "cd".repeat(32));
+    assert_eq!(value["policy_version"], 2);
+    assert_eq!(value["policy_hash"], "ab".repeat(32));
+    assert!(value.get("network").is_none(), "{value}");
+    assert_eq!(value["status"]["has_policy"], true);
+    assert_eq!(value["status"]["policy_revision"], 2);
+    assert_eq!(value["status"]["window_remaining"], 500);
+    assert_eq!(value["status"]["paused"], false);
+
+    // 2. Missing policy (NO_POLICY_DIGEST, null policy_version, null window_remaining)
+    let sim_status = status_scval(false, 0, None);
+    let no_policy_bytes = (0..32)
+        .map(|i| u8::from_str_radix(&NO_POLICY_DIGEST_HEX[i * 2..i * 2 + 2], 16).unwrap())
+        .collect::<Vec<u8>>();
+    let bytes = ScBytes(VecM::try_from(no_policy_bytes).unwrap());
+    let policy_digest = b64_xdr(&ScVal::Bytes(bytes));
+    let inst = instance_entry_xdr(
+        &guard,
+        true,
+        Some(VALID_RECIPIENT),
+        Some([0x11u8; 32]),
+        None,
+    );
+    let (url, _) = stub_rpc_with(move |method, idx, _| match method {
+        "simulateTransaction" if idx == 0 => json!({ "results": [{ "xdr": sim_status }] }),
+        "simulateTransaction" => json!({ "results": [{ "xdr": policy_digest }] }),
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": inst }] }),
+        "getLatestLedger" => json!({ "sequence": 1_025 }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "verify",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+        "--json",
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
+    assert_eq!(value["initialized"], true);
+    assert!(value["policy_version"].is_null(), "{value}");
+    assert_eq!(value["policy_hash"], NO_POLICY_DIGEST_HEX);
+    assert_eq!(value["status"]["has_policy"], false);
+    assert!(value["status"]["window_remaining"].is_null(), "{value}");
+    assert_eq!(value["ledger"], 1_025);
+}
+
+// ── End-to-end process checks for issues #704 and #706 ─────────────────────
+
+#[test]
+fn cli_exits_with_classified_error_on_malformed_rpc_responses() {
+    // Overflowing ledger sequence (> u32::MAX) returns exit code 4, not a panic (101).
+    let (url, _) = stub_rpc_with(|method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [] }),
+        "getLatestLedger" => json!({ "sequence": u64::from(u32::MAX) + 1 }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (stdout, stderr, code) = run_bin(&[
+        "status",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+    ]);
+    assert_eq!(code, Some(4), "stdout={stdout} stderr={stderr}");
+    assert!(stderr.contains("INVALID RPC RESPONSE"), "{stderr}");
+    assert!(stderr.contains("u32::MAX"), "{stderr}");
+
+    // Missing account entry returns exit code 4, not a panic.
+    let (url, _) = stub_rpc_with(|method, _, _| match method {
+        "getLedgerEntries" => json!({ "entries": [] }),
+        other => panic!("unexpected RPC method: {other}"),
+    });
+    let (_, stderr, code) = run_bin(&[
+        "preflight",
+        "--guard",
+        VALID_GUARD,
+        "--asset",
+        VALID_TOKEN,
+        "--to",
+        VALID_RECIPIENT,
+        "--amount",
+        "10",
+        "--agent-secret",
+        VALID_SECRET,
+        "--rpc-url",
+        &url,
+        "--network-passphrase",
+        PASSPHRASE,
+    ]);
+    assert_eq!(code, Some(4), "{stderr}");
+    assert!(stderr.contains("INVALID RPC RESPONSE"), "{stderr}");
+    assert!(stderr.contains("missing account entry"), "{stderr}");
+}
+
+#[test]
+fn guards_add_cli_rejects_duplicate_before_contacting_rpc() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let reg_path = std::env::temp_dir().join(format!(
+        "agent_tx_cli_dup_{}_{nanos}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &reg_path,
+        json!({
+            "guards": [{
+                "alias": "prod",
+                "address": VALID_GUARD,
+                "admin": VALID_RECIPIENT,
+                "added_at": 1_700_000_000u64
+            }],
+            "default": "prod"
+        })
+        .to_string(),
+    )
+    .expect("seed temp registry");
+
+    let (url, requests) = stub_rpc(json!({ "minResourceFee": "100" }));
+    let output = Command::new(BIN)
+        .env("AGENT_TX_GUARDS_PATH", &reg_path)
+        .args([
+            "guards",
+            "add",
+            "prod",
+            VALID_TOKEN,
+            VALID_RECIPIENT,
+            "--rpc-url",
+            &url,
+            "--network-passphrase",
+            PASSPHRASE,
+        ])
+        .output()
+        .expect("agent-tx runs");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("utf8");
+    assert!(stderr.contains("already exists"), "{stderr}");
+
+    let output = Command::new(BIN)
+        .env("AGENT_TX_GUARDS_PATH", &reg_path)
+        .args([
+            "guards",
+            "add",
+            "staging",
+            VALID_GUARD,
+            VALID_RECIPIENT,
+            "--rpc-url",
+            &url,
+            "--network-passphrase",
+            PASSPHRASE,
+        ])
+        .output()
+        .expect("agent-tx runs");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).expect("utf8");
+    assert!(stderr.contains("already registered"), "{stderr}");
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "duplicate guards add must not contact RPC: {:?}",
+        requests.lock().unwrap()
+    );
+
+    let _ = std::fs::remove_file(&reg_path);
 }
