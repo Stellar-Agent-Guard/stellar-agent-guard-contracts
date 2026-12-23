@@ -21,16 +21,23 @@ The Phase-1 deployment predates later `PolicyConfig` fields. A current build als
   "active_from": 0,
   "active_until": 0,
   "allow_any_recipient": false,
+  "asset_caps": [],
   "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+  "blocked_recipients": [],
   "dms_grace_secs": 60,
   "paused": false,
   "per_tx_cap": "1000",
+  "protocol_calls_per_window": 0,
   "protocols": [],
+  "recipient_window_caps": [],
   "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
   "window_cap": "150",
   "window_secs": 60
 }
 ```
+
+This is the complete 15-field `PolicyConfig` encoding in canonical wire order
+(the `#[contracttype]` map's ascending symbol-key order).
 
 ### Field naming convention:
 - All fields are **snake_case** (matching Rust struct field names exactly)
@@ -50,38 +57,39 @@ null
 
 Returns account status snapshot.
 
-### Example (live output, before additive operational and DMS projection fields):
+### Example (complete 11-field output):
 
 ```json
 {
   "admin_frozen": false,
+  "dms_grace_secs": 0,
   "has_policy": true,
-  "heartbeat_expired": true,
+  "heartbeat_expired": false,
+  "heartbeat_expires_at": null,
   "last_heartbeat": 1788855212,
   "now": 1788863857,
-  "policy_revision": 1
-}
-```
-
-`policy_revision` is the `PolicyRevision` sequence counter (issue #38): it
-increments on every `set_policy`/`revoke_policy` (starting at 1 after the first
-install, never reset by a revoke) and is the join key that ties `auth_checked`
-events to the policy generation in force — the `policy_set`, `policy_revoked`,
-and `auth_checked` events stamp the same counter as additive `revision` data.
-
-### Additive operational fields:
-
-`status()` additionally returns three operational fields. They are additive —
-older decoders keep working because no existing key was renamed or removed:
-
-```json
-{
+  "outside_active_window": false,
   "paused": false,
-  "window_remaining": "150",
-  "outside_active_window": false
+  "policy_revision": 1,
+  "window_remaining": "150"
 }
 ```
 
+This is the complete 11-field `Status` object in canonical wire order (the
+`#[contracttype]` map's ascending symbol-key order). Operational and DMS fields
+are additive — older decoders keep working because no existing key was renamed
+or removed.
+
+- `has_policy` — whether a policy is currently installed.
+- `policy_revision` — the `PolicyRevision` sequence counter (issue #38): it
+  increments on every `set_policy`/`revoke_policy` (starting at 1 after the first
+  install, never reset by a revoke) and is the join key that ties `auth_checked`
+  events to the policy generation in force — the `policy_set`, `policy_revoked`,
+  and `auth_checked` events stamp the same counter as additive `revision` data.
+- `admin_frozen` — whether the admin has frozen the account (`freeze()`).
+- `heartbeat_expired` — true strictly after the DMS expiry timestamp.
+- `last_heartbeat` — unix seconds of the last heartbeat, or zero if none.
+- `now` — ledger time for `status()`, or the caller-supplied time for `status_at()`.
 - `paused` — the installed policy's admin kill switch; `false` when no policy
   is installed (default-deny has nothing to pause).
 - `window_remaining` — global rolling-window headroom (`window_cap - spent`,
@@ -92,29 +100,14 @@ older decoders keep working because no existing key was renamed or removed:
 - `outside_active_window` — `true` when `now` is outside the policy's
   `active_from`/`active_until` bounds (both inclusive); `false` with no policy
   or an unrestricted window.
-
-The snapshot also includes DMS projection fields. `dms_grace_secs` is the
-configured grace in seconds (zero when disabled), and `heartbeat_expires_at`
-is `last_heartbeat + dms_grace_secs`, or `null` when DMS is disabled or no
-heartbeat has been recorded. `heartbeat_expired` becomes true strictly after
-the expiry timestamp.
+- `dms_grace_secs` — the configured grace in seconds (zero when disabled).
+- `heartbeat_expires_at` — `last_heartbeat + dms_grace_secs`, or `null` when
+  DMS is disabled or no heartbeat has been recorded.
 
 `status_at(as_of)` returns the same `Status` shape as `status()`, with `now`,
 heartbeat expiry, active-window state, and rolling-window headroom evaluated
 against the caller-supplied Unix timestamp. It is an additive contract method;
 the existing no-argument `status()` ABI is unchanged.
-
-Example projection for `last_heartbeat = 1000` and `dms_grace_secs = 60`:
-
-```json
-{
-  "dms_grace_secs": 60,
-  "heartbeat_expires_at": 1060,
-  "heartbeat_expired": false,
-  "last_heartbeat": 1000,
-  "now": 1060
-}
-```
 
 ### Field naming convention:
 - All fields are **snake_case** (matching Rust struct field names exactly)
