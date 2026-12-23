@@ -90,7 +90,14 @@ stellar contract invoke \
   --source guard_admin \
   --send=yes \
   -- set_policy \
-  --config '{ "per_tx_cap": "1000000000", "window_secs": 86400, ... }'
+  --config '{
+    "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [], "assets": ["<SAC_ID>"],
+    "blocked_recipients": [], "dms_grace_secs": 86400, "paused": false,
+    "per_tx_cap": "1000000000", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["<TREASURY_G>"],
+    "window_cap": "10000000000", "window_secs": 86400 }'
 ```
 
 **What happens inside `set_policy`:**

@@ -165,10 +165,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 351 tests, isolated (no network)
+cargo test                                      # 353 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 351 passed; 0 failed
+#   summed across every test binary: 353 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -280,6 +280,7 @@ Tooling can validate this CLI JSON shape against the checked-in
 | `active_from` / `active_until` | `u64` | active window (unix seconds); `0` = unrestricted |
 | `paused` | `bool` | admin kill switch |
 | `dms_grace_secs` | `u64` | dead-man grace in seconds; `0` = disabled |
+| `protocol_calls_per_window` | `u32` | maximum allowlisted protocol calls per rolling window; `0` = disabled |
 
 Config is validated **before** anything is written; invalid config fails with
 `InvalidConfig` and the policy is left unchanged (fail-closed). Verified live — the
@@ -293,9 +294,12 @@ fixture policy installs cleanly (emits `EventPolicySet`), and an invalid active 
 stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --network testnet --source-account guard_admin --send=no -- set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [],
     "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
-    "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
-    "protocols": [], "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+    "blocked_recipients": [], "dms_grace_secs": 60, "paused": false,
+    "per_tx_cap": "1000", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
     "window_cap": "150", "window_secs": 60 }'
 # → Event: EventPolicySet (event_policy_set)
 ```
@@ -1196,13 +1200,16 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-351 tests (unit + integration) cover the policy decision engine — including the regression
+353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
-scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
+scenario matrix (SPEC §11). `tests/docs_policy_examples.rs` also parses every
+`set_policy` JSON block in the docs and validates it against `policy.schema.json`,
+so a snippet that drifts from `PolicyConfig` fails CI (issue #710). Verified green
+locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.

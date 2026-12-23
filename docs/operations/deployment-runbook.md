@@ -123,8 +123,11 @@ stellar contract invoke \
   --source-account <ADMIN_ALIAS> --send=yes -- \
   set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
-    "assets": ["<SAC_ID>"], "dms_grace_secs": 0, "paused": false,
-    "per_tx_cap": "100", "protocols": [], "recipients": ["<RECIPIENT_G>"],
+    "asset_caps": [], "assets": ["<SAC_ID>"],
+    "blocked_recipients": [], "dms_grace_secs": 0, "paused": false,
+    "per_tx_cap": "100", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["<RECIPIENT_G>"],
     "window_cap": "500", "window_secs": 86400 }'
 # → Event: EventPolicySet (event_policy_set)
 ```
