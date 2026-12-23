@@ -185,12 +185,13 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `301` above is a claim CI checks, so it cannot rot silently here:
-`scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
-they differ from the `N tests` number stated in this README. When you add or remove
-tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
-— the check reads every `N tests` claim in the file, so a second, stale number
-anywhere fails it too.
+The test-count claim above is checked by CI, so it cannot rot silently here:
+`scripts/verify-readme.sh` runs `cargo test`, sums every `passed` count, and fails when
+that total differs from the `N tests` number stated in this README. The script does not
+hard-code a number — the live `cargo test` result is the source of truth. When you add
+or remove tests, update the quickstart count **and** the
+[Testing & CI](#testing--ci) total in the same PR: the check requires a single distinct
+`N tests` value in the file, so a second, stale number anywhere fails it too.
 
 ## Public functions
 

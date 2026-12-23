@@ -1883,6 +1883,78 @@ fn now_ts() -> u64 {
         .as_secs()
 }
 
+/// Maximum number of characters allowed in a guard alias.
+const ALIAS_MAX_LEN: usize = 64;
+
+/// Alias names reserved by the CLI or registry output. Matching is ASCII
+/// case-insensitive.
+const RESERVED_ALIASES: &[&str] = &["default", "help", "none"];
+
+/// Human-readable alias rule shared by validation errors, help and the README.
+const ALIAS_RULE: &str = "1-64 characters; the first character must be an ASCII letter or digit, and the rest may also contain '.', '_' or '-'";
+
+fn is_alias_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-')
+}
+
+fn aliases_equal(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+/// Validate a guard alias before any verification or registry write. Aliases
+/// are stored as entered, but compared ASCII case-insensitively so `Prod` and
+/// `prod` cannot both exist.
+fn validate_alias(alias: &str) -> Result<(), String> {
+    if alias.is_empty() {
+        return Err(format!(
+            "invalid alias: alias must not be empty (expected {ALIAS_RULE})"
+        ));
+    }
+    let escaped = alias.escape_debug();
+    if alias.chars().all(char::is_whitespace) {
+        return Err(format!(
+            "invalid alias '{escaped}': alias must not be whitespace-only (expected {ALIAS_RULE})"
+        ));
+    }
+    if alias.starts_with('-') {
+        return Err(format!(
+            "invalid alias '{escaped}': alias must not start with '-' (flag-like names are reserved for options)"
+        ));
+    }
+    let len = alias.chars().count();
+    if len > ALIAS_MAX_LEN {
+        return Err(format!(
+            "invalid alias '{escaped}': alias is {len} characters long; maximum is {ALIAS_MAX_LEN}"
+        ));
+    }
+    if let Some(ch) = alias.chars().find(|ch| ch.is_whitespace()) {
+        return Err(format!(
+            "invalid alias '{escaped}': alias must not contain whitespace (found {ch:?}; expected {ALIAS_RULE})"
+        ));
+    }
+    if let Some(ch) = alias.chars().find(|ch| !is_alias_char(*ch)) {
+        return Err(format!(
+            "invalid alias '{escaped}': character {ch:?} is not allowed (expected {ALIAS_RULE})"
+        ));
+    }
+    let first = alias.chars().next().expect("non-empty alias");
+    if !first.is_ascii_alphanumeric() {
+        return Err(format!(
+            "invalid alias '{escaped}': alias must start with an ASCII letter or digit (expected {ALIAS_RULE})"
+        ));
+    }
+    if RESERVED_ALIASES
+        .iter()
+        .any(|reserved| alias.eq_ignore_ascii_case(reserved))
+    {
+        return Err(format!(
+            "invalid alias '{escaped}': '{}' is reserved; choose another alias",
+            alias.to_ascii_lowercase()
+        ));
+    }
+    Ok(())
+}
+
 fn verify_guard(rpc: &Rpc, guard_addr: &str, _passphrase: &str) -> Result<(), String> {
     let guard: ScAddress = guard_addr
         .parse()
@@ -1926,6 +1998,7 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
         print_guards_subcommand_help("add");
         return Ok(());
     }
+    validate_alias(&alias)?;
     let address = cli.positional_expected("address", "a guard contract address (C...)")?;
     if address == "--help" || address == "-h" {
         print_guards_subcommand_help("add");
@@ -1993,18 +2066,21 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
             .or(positionals.get(1).map(String::as_str)),
     )?;
 
-    let rpc = Rpc::new(endpoint.rpc_url, rpc_timeout.unwrap_or(DEFAULT_RPC_TIMEOUT));
-    verify_guard(&rpc, &address, &endpoint.passphrase)?;
-
     let mut reg = load_registry();
-    if reg.guards.iter().any(|g| g.alias == alias) {
-        return Err(format!("alias '{alias}' already exists"));
+    if reg.guards.iter().any(|g| aliases_equal(&g.alias, &alias)) {
+        return Err(format!(
+            "alias '{alias}' already exists (aliases are case-insensitive); choose another alias or remove the existing entry"
+        ));
     }
     if reg.guards.iter().any(|g| g.address == address) {
         return Err(format!(
             "address '{address}' already registered under another alias"
         ));
     }
+
+    let rpc = Rpc::new(endpoint.rpc_url, rpc_timeout.unwrap_or(DEFAULT_RPC_TIMEOUT));
+    verify_guard(&rpc, &address, &endpoint.passphrase)?;
+
     reg.guards.push(GuardEntry {
         alias: alias.clone(),
         address,
@@ -2049,18 +2125,25 @@ fn cmd_guards_remove(cli: &mut Cli) -> Result<(), String> {
         print_guards_subcommand_help("remove");
         return Ok(());
     }
+    validate_alias(&alias)?;
     let mut reg = load_registry();
     let idx = reg
         .guards
         .iter()
-        .position(|g| g.alias == alias)
-        .ok_or("alias not found")?;
-    reg.guards.remove(idx);
-    if reg.default.as_ref() == Some(&alias) {
+        .position(|g| aliases_equal(&g.alias, &alias))
+        .ok_or_else(|| {
+            format!("alias not found: '{alias}' is not registered; run `agent-tx guards list` to see aliases")
+        })?;
+    let removed_alias = reg.guards.remove(idx).alias;
+    if reg
+        .default
+        .as_deref()
+        .is_some_and(|default| aliases_equal(default, &removed_alias))
+    {
         reg.default = reg.guards.first().map(|g| g.alias.clone());
     }
     save_registry(&reg);
-    println!("Removed guard '{alias}'");
+    println!("Removed guard '{removed_alias}'");
     Ok(())
 }
 
@@ -2071,13 +2154,19 @@ fn cmd_guards_set_default(cli: &mut Cli) -> Result<(), String> {
         print_guards_subcommand_help("set-default");
         return Ok(());
     }
+    validate_alias(&alias)?;
     let mut reg = load_registry();
-    if !reg.guards.iter().any(|g| g.alias == alias) {
-        return Err("alias not found".into());
-    }
-    reg.default = Some(alias.clone());
+    let stored_alias = reg
+        .guards
+        .iter()
+        .find(|g| aliases_equal(&g.alias, &alias))
+        .map(|g| g.alias.clone())
+        .ok_or_else(|| {
+            format!("alias not found: '{alias}' is not registered; run `agent-tx guards list` to see aliases")
+        })?;
+    reg.default = Some(stored_alias.clone());
     save_registry(&reg);
-    println!("Default guard set to '{alias}'");
+    println!("Default guard set to '{stored_alias}'");
     Ok(())
 }
 
@@ -2087,7 +2176,11 @@ fn resolve_guard(guard_arg: Option<&str>) -> Result<String, String> {
     }
     let reg = load_registry();
     if let Some(default) = reg.default {
-        if let Some(g) = reg.guards.iter().find(|g| g.alias == default) {
+        if let Some(g) = reg
+            .guards
+            .iter()
+            .find(|g| aliases_equal(&g.alias, &default))
+        {
             return Ok(g.address.clone());
         }
     }
@@ -3224,6 +3317,36 @@ mod tests {
             "a rejected address must not be verified on-chain: {:?}",
             mock.methods()
         );
+    }
+
+    #[test]
+    fn alias_validation_rejects_invalid_names_and_accepts_valid_ones() {
+        let too_long = "a".repeat(ALIAS_MAX_LEN + 1);
+        let max_len = "a".repeat(ALIAS_MAX_LEN);
+        let invalid: &[(&str, &str)] = &[
+            ("", "must not be empty"),
+            ("   ", "whitespace-only"),
+            ("\t\n", "whitespace-only"),
+            (&too_long, "maximum is 64"),
+            ("prod/guard", "not allowed"),
+            ("prod guard", "must not contain whitespace"),
+            ("--prod", "flag-like"),
+            ("-prod", "flag-like"),
+            (".prod", "must start with an ASCII letter or digit"),
+            ("default", "reserved"),
+            ("NONE", "reserved"),
+            ("help", "reserved"),
+        ];
+        for (alias, expected) in invalid {
+            let err = validate_alias(alias).expect_err(&format!("alias {alias:?} accepted"));
+            assert!(err.contains("invalid alias"), "alias {alias:?}: {err}");
+            assert!(err.contains(expected), "alias {alias:?}: {err}");
+        }
+        for alias in ["prod", "Prod-2", "ops.prod_1", max_len.as_str()] {
+            validate_alias(alias).unwrap_or_else(|err| panic!("alias {alias:?}: {err}"));
+        }
+        assert!(aliases_equal("Prod", "prod"));
+        assert!(!aliases_equal("prod", "prod2"));
     }
 
     #[test]
@@ -5042,7 +5165,8 @@ fn guards_subcommand_help(sub: &str) -> String {
              Register a guard contract address and admin under a local alias.\n\
              \n\
              Positional arguments:\n\
-             \x20 <alias>       Unique alias name for the guard\n\
+             \x20 <alias>       Unique alias name (1-64 chars: starts with an ASCII\n\
+             \x20               letter/digit; then letters, digits, '.', '_' or '-')\n\
              \x20 <address>     Guard contract address (C...)\n\
              \x20 <admin>       Admin account address (G...)\n\
              \n\
@@ -5062,14 +5186,14 @@ fn guards_subcommand_help(sub: &str) -> String {
              Remove a guard alias from the local registry.\n\
              \n\
              Positional arguments:\n\
-             \x20 <alias>   The alias to remove\n"
+             \x20 <alias>   The alias to remove (same naming rule as `guards add`)\n"
             .to_string(),
         "set-default" => "Usage: agent-tx guards set-default <alias>\n\
              \n\
              Set the default guard alias used when --guard is omitted.\n\
              \n\
              Positional arguments:\n\
-             \x20 <alias>   The registered alias to set as default\n"
+             \x20 <alias>   The registered alias to set as default (case-insensitive)\n"
             .to_string(),
         _ => guards_help(),
     }
