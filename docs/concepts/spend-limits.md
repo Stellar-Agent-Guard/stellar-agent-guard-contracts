@@ -44,6 +44,7 @@ A fixed 86,400-second bucket (reset-at-midnight style) is a **different guarante
 ### How it works
 
 - Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity). Sortedness (oldest-first, non-decreasing `ts`) is a named invariant checked in tests and debug builds only, so release builds pay no hot-path cost.
+- **Exact edges:** for an enabled window, the live timestamp interval is lower-exclusive and upper-inclusive, `(now - window_secs, now]`. An entry with `ts == now` counts; an entry with `ts + window_secs == now` has expired and is removed. Equivalently, a timestamp is live when `ts + window_secs > now`.
 - On every evaluation: while `entries[0].ts + window_secs <= now`, pop from the front and subtract from `total`. Evaluation is lazy — no cron, no background writes; the O(expired) pruning cost amortizes over accesses.
 - A new spend coalesces into the trailing entry when it shares the same second (`entries.last().ts == now`), so dense bursts in one second stay one entry.
 - **Boundedness backstop:** `MAX_WINDOW_ENTRIES = 8192`. If a write would exceed it, the two oldest entries are merged into one whose `ts` is the **newer** of the two and whose `amount` is the sum. Merging forward over-counts (the older amount then expires later than it truly should), which can only make enforcement stricter than policy — it can never admit spend that policy would reject.

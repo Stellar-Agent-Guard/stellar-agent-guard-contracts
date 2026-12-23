@@ -2,10 +2,12 @@
 //! is no_std/wasm-clean. Pure logic — no storage access — unit-testable with
 //! a bare `Env`.
 //!
-//! Guarantee: a hard ceiling over any `window_secs` span. Expired entries are
-//! popped lazily on access; same-second spends coalesce; at the entry bound
-//! the two oldest entries merge *forward* (newer ts), which can only
-//! over-count — never under-count — so the ceiling is never exceeded.
+//! Guarantee: a hard ceiling over any `window_secs` span. For an enabled
+//! window, the live timestamp interval is `(now - window_secs, now]`: an entry
+//! at `now` counts, while an entry exactly `window_secs` old has expired.
+//! Expired entries are popped lazily on access; same-second spends coalesce;
+//! at the entry bound the two oldest entries merge *forward* (newer ts), which
+//! can only over-count — never under-count — so the ceiling is never exceeded.
 //!
 //! The ledger now holds a global rolling window plus per-recipient rolling
 //! windows for recipients that carry a cap override in the active policy.
@@ -356,7 +358,8 @@ struct SingleLedger {
 }
 
 /// Drop fully-expired entries from a single window and update its total.
-/// Returns whether any entry was removed.
+/// Returns whether any entry was removed. Expiry is lower-edge inclusive:
+/// `entry.ts + window_secs == now` is removed, while an entry at `now` remains.
 fn prune_entries(
     total: &mut i128,
     entries: &mut soroban_sdk::Vec<SpendEntry>,
@@ -882,15 +885,22 @@ mod tests {
         assert_eq!(total, 50);
     }
 
-    /// Entry at `ts + window_secs == now` is exactly expired.
+    /// The rolling interval is lower-exclusive and upper-inclusive: `(now - W, now]`.
     #[test]
     fn exact_boundary_semantics() {
         let env = Env::default();
         let mut total = 0i128;
         let mut entries: soroban_sdk::Vec<SpendEntry> = soroban_sdk::Vec::new(&env);
-        admit_to_ledger(&mut total, &mut entries, 200, 40);
-        prune_entries(&mut total, &mut entries, 300, 100); // entry ts + 100 == 300 -> exactly expired
-        assert_eq!(total, 0);
+        admit_to_ledger(&mut total, &mut entries, 200, 40); // exact lower edge
+        admit_to_ledger(&mut total, &mut entries, 201, 30); // one second inside
+        admit_to_ledger(&mut total, &mut entries, 300, 20); // exact upper edge
+
+        prune_entries(&mut total, &mut entries, 300, 100);
+
+        assert_eq!(total, 50);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.get(0).unwrap().ts, 201);
+        assert_eq!(entries.get(1).unwrap().ts, 300);
     }
 
     /// Regression: low-timestamp entries must not be wrongly expired.
