@@ -240,7 +240,7 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 - **Bounding limits**: The leaked key was bound by configured allowlists, per-transaction caps (`per_tx_cap`, with per-asset overrides via `effective_per_tx_cap` in `src/engine.rs`), and rolling window limits (`window_cap`). Rehearse candidate transactions with `check_detailed()` (`--send=no`).
 - **Window spend**: Query `status().window_remaining`. The quantity `window_cap - window_remaining` estimates volume spent in the current rolling window.
 - **Caveats for `window_cap - window_remaining`**: Only measures the active rolling window (prior windows roll off), saturates at `window_cap` (does not record drain attempts beyond the cap), ignores per-recipient caps, and is `None` when `window_cap == 0` (no window cap enabled; `src/engine.rs`).
-- **Audit order warning**: `set_policy` resets the rolling-window ledger to empty and stamps `LastHeartbeat = now` (`set_policy`). Always query `status()` and review ledger events *before* tightening or replacing policy.
+- **Audit order warning**: `set_policy` preserves the rolling-window ledger and `LastHeartbeat` on an edit of an installed policy (`src/lib.rs`, issue #289). Only a **first install** — when no policy is stored, including after `revoke_policy` — seeds an empty window and stamps `LastHeartbeat = now`. Always query `status()` and review ledger events *before* tightening or replacing policy: an edit can still change caps, allowlists, and the active window. Call `reset_window()` explicitly if you intend to zero spend history.
 
 ```bash
 # 3. Generate the new key offline (ceremony step 1) and rotate (steps 2–3).
@@ -332,9 +332,11 @@ event), but treat the policy as hostile until re-attested:
 
 1. `freeze` from a still-honest admin path if one exists (delays, does not stop).
 2. Complete the handover to a fresh admin (propose → confirm).
-3. From the new admin: re-`set_policy` to a known-good config (this resets the
-   window and restarts the DMS clock — review both), `unfreeze` if frozen, and
-   `rotate_agent_key` if the agent key may also be exposed.
+3. From the new admin: re-`set_policy` to a known-good config (a policy edit
+   preserves the rolling window and `LastHeartbeat`; call `reset_window`
+   explicitly to zero spend history, and `unfreeze` to re-arm the DMS clock
+   after clearing the freeze), `unfreeze` if frozen, and `rotate_agent_key` if
+   the agent key may also be exposed.
 4. Reconcile the event log (`admin_rotation_proposed` → `admin_rotated`,
    any `policy_set` by the old key) before resuming operations.
 
