@@ -4627,17 +4627,18 @@ mod tests {
         save_registry_at(&reg_path, &existing).expect("seed registry");
 
         let mock = MockRpc::start();
+        let pp = "Local Test Network";
 
         // Duplicate alias (even with a distinct valid contract address) must
         // fail locally without touching the stub RPC.
-        let dup_alias_args = argv(&["prod", VALID_TOKEN, VALID_RECIPIENT, &mock.url]);
+        let dup_alias_args = argv(&["prod", VALID_TOKEN, VALID_RECIPIENT, &mock.url, pp]);
         let mut cli = Cli::new("guards", &dup_alias_args);
         let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate alias must fail");
         assert!(err.contains("already exists"), "{err}");
 
         // Duplicate address under a fresh alias must also fail locally without
         // touching the stub RPC.
-        let dup_addr_args = argv(&["staging", VALID_GUARD, VALID_RECIPIENT, &mock.url]);
+        let dup_addr_args = argv(&["staging", VALID_GUARD, VALID_RECIPIENT, &mock.url, pp]);
         let mut cli = Cli::new("guards", &dup_addr_args);
         let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate address must fail");
         assert!(err.contains("already registered"), "{err}");
@@ -4649,7 +4650,7 @@ mod tests {
 
         // Corrupt registry JSON must also fail before any RPC call.
         std::fs::write(&reg_path, "{ not valid json").expect("write corrupt registry");
-        let fresh_args = argv(&["new", VALID_TOKEN, VALID_RECIPIENT, &mock.url]);
+        let fresh_args = argv(&["new", VALID_TOKEN, VALID_RECIPIENT, &mock.url, pp]);
         let mut cli = Cli::new("guards", &fresh_args);
         let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("corrupt registry must fail");
         assert!(err.contains("invalid guard registry JSON"), "{err}");
@@ -4665,12 +4666,13 @@ mod tests {
     #[test]
     fn guards_add_verifies_onchain_before_writing_and_persists_valid_guards() {
         let reg_path = temp_registry_path("verify");
+        let pp = "Local Test Network";
 
         // Invalid contract (simulation error) must not write anything to disk.
         let fail_url = start_json_stub(serde_json::json!({
             "error": { "code": "simulation", "message": "contract missing" }
         }));
-        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &fail_url]);
+        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &fail_url, pp]);
         let mut cli = Cli::new("guards", &args);
         let err =
             cmd_guards_add_at(&mut cli, &reg_path).expect_err("failed verification must error");
@@ -4682,7 +4684,7 @@ mod tests {
 
         // Successful simulation verifies first and then persists the entry.
         let ok_url = start_json_stub(serde_json::json!({ "minResourceFee": "100" }));
-        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &ok_url]);
+        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &ok_url, pp]);
         let mut cli = Cli::new("guards", &args);
         cmd_guards_add_at(&mut cli, &reg_path).expect("valid guard should be stored");
 
