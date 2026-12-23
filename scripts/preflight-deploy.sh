@@ -65,12 +65,24 @@ RPC_URL_FLAG=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --guard)         GUARD="$2";                  shift 2 ;;
-        --network)       NETWORK="$2";                shift 2 ;;
-        --admin)         EXPECTED_ADMIN="$2";         shift 2 ;;
-        --policy-hash)   EXPECTED_POLICY_HASH="$2";   shift 2 ;;
-        --agent-pubkey)  EXPECTED_AGENT_PUBKEY="$2";  shift 2 ;;
-        --rpc-url)       RPC_URL_FLAG="--rpc-url $2"; shift 2 ;;
+        --guard)
+            [[ $# -ge 2 ]] || die "--guard requires a value"
+            GUARD="$2";                  shift 2 ;;
+        --network)
+            [[ $# -ge 2 ]] || die "--network requires a value"
+            NETWORK="$2";                shift 2 ;;
+        --admin)
+            [[ $# -ge 2 ]] || die "--admin requires a value"
+            EXPECTED_ADMIN="$2";         shift 2 ;;
+        --policy-hash)
+            [[ $# -ge 2 ]] || die "--policy-hash requires a value"
+            EXPECTED_POLICY_HASH="$2";   shift 2 ;;
+        --agent-pubkey)
+            [[ $# -ge 2 ]] || die "--agent-pubkey requires a value"
+            EXPECTED_AGENT_PUBKEY="$2";  shift 2 ;;
+        --rpc-url)
+            [[ $# -ge 2 ]] || die "--rpc-url requires a value"
+            RPC_URL_FLAG="--rpc-url $2"; shift 2 ;;
         -h|--help)
             sed -n '2,/^set/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
             exit 0
