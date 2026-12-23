@@ -439,12 +439,13 @@ require the registered agent secret in `AGENT_SECRET`. They are distinct from th
 non-broadcasting `preflight` command. See the repository README for the
 submission error mapping and troubleshooting guidance.
 
-`transfer-from` constructs the token call in the exact order
-`transfer_from(from, spender, to, amount)`. It requires `--from`; the guard is
-the spender and receives the signed authorization, while `--to` and `--amount`
-occupy argument positions 2 and 3. The token must already have an allowance for
-the guard as spender. This command uses the same simulate, sign, and submit flow
-as `transfer`.
+`transfer-from` constructs the token call in SEP-41 order
+`transfer_from(spender, from, to, amount)`. It requires `--from`; the guard is
+the spender at argument position 0 and receives the signed authorization, while
+`--from` is the allowance holder at position 1 and `--to` and `--amount` occupy
+positions 2 and 3. The token must already have an allowance for the guard as
+spender. This command uses the same simulate, sign, and submit flow as
+`transfer`.
 
 Submission fees use RPC `getFeeStats.inclusionFee.mode` plus the simulated
 `minResourceFee` and the guard-footprint fee allowance. `--inclusion-fee
