@@ -285,6 +285,22 @@
       "purpose": "Canonical event topics and reason symbols exercised by auth-checked vocabulary tests."
     },
     {
+      "file": "malformed-scval/assets-bool-element.xdr",
+      "purpose": "Malformed policy ScVal where assets contains a boolean instead of an address."
+    },
+    {
+      "file": "malformed-scval/assets-muxed-account.xdr",
+      "purpose": "Malformed policy ScVal where assets contains an unsupported muxed account."
+    },
+    {
+      "file": "malformed-scval/manifest.json",
+      "purpose": "Manifest for minimized malformed policy ScVal fixtures and their fuzz reproductions."
+    },
+    {
+      "file": "malformed-scval/policy-field-typo.xdr",
+      "purpose": "Malformed policy ScVal with a misspelled field and a missing required field."
+    },
+    {
       "file": "policy-config-migration.json",
       "purpose": "Backward-compatible PolicyConfig migration input and expected result."
     },
