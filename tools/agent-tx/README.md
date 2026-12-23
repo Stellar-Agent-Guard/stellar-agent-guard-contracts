@@ -37,10 +37,14 @@ agent-tx status --guard C... --network futurenet
 
 - `--rpc-url <url>` points at a custom or self-hosted node instead. `--network` and
   `--rpc-url` together are rejected: they name two endpoints, and guessing which one
-  an operator meant is exactly the failure mode presets exist to remove. A URL that
-  *is* a preset endpoint is recognised, so `--rpc-url https://soroban.stellar.org`
-  still signs the mainnet payload. An unrecognized URL requires an explicit
-  `--network-passphrase`; the tool never guesses the network identity.
+  an operator meant is exactly the failure mode presets exist to remove. An
+  `https://` URL that *is* a preset endpoint is recognised, so `--rpc-url
+  https://soroban.stellar.org` still signs the mainnet payload. Host case, paths,
+  and an explicit default port (`:443`) do not change the match. A non-default
+  port or an `http://` URL is a custom endpoint, not a preset: plaintext HTTP does
+  not authenticate the endpoint, so it never selects a network's passphrase or
+  warning. An unrecognized URL requires an explicit `--network-passphrase`; the
+  tool never guesses the network identity.
 - `--network-passphrase <phrase>` overrides a preset passphrase or specifies the
   network identity for a custom node (for example, a local `stellar standalone`
   network or a fork). The resolved passphrase source is printed before submission.
@@ -81,11 +85,18 @@ agent-tx transfer --guard C... --token C... --to G... --amount 110 \
     --agent-secret "$AGENT_SECRET" --json
 ```
 
-Four shapes cover every run. An admitted decision, with the ledger the run
+These shapes cover every run. An admitted decision, with the ledger the run
 observed:
 
 ```json
 {"outcome":"allowed","ledger":4566285,"network":"testnet"}
+```
+
+A successful unsigned `check` simulation — well-formed and costed, but **not** a
+policy verdict because no auth entry or `__check_auth` evaluation occurred:
+
+```json
+{"outcome":"simulated","network":"testnet","auth_checked":false,"note":"unsigned simulation: no authorization entry or __check_auth evaluation occurred; this is not a policy verdict"}
 ```
 
 A transfer the policy rejected before broadcast, with the guard's own reason
@@ -121,7 +132,7 @@ guessed.
 
 Every example above is safe to copy as-is: the agent secret is passed by
 reference (`"$AGENT_SECRET"`) rather than written on the command line, and the
-object never contains the seed, an address, or a signature — only the five
+object never contains the seed, an address, or a signature — only the documented
 fields below. When pasting a real run into an issue or a report, the guard and
 recipient addresses and the `tx_hash` are public, but treat the surrounding
 `AGENT_TX_DEBUG` envelope as sensitive: it prints signed XDR, never the seed.
@@ -132,16 +143,20 @@ Optional fields are omitted when they do not apply — never sent as `null`.
 
 | Field | Type | Present | Meaning |
 |---|---|---|---|
-| `outcome` | string | always | `allowed` — the call was admitted. `blocked` — the policy rejected it. `failed` — the run produced no admission verdict, or its submission failed. |
+| `outcome` | string | always | `allowed` — the call was admitted. `blocked` — the policy rejected it. `simulated` — `check` simulated the unsigned call successfully; it is **not** a policy verdict. `failed` — the run produced no admission verdict, or its submission failed. |
 | `reason` | string | when `outcome` is `blocked` or `failed` | The policy reason symbol of the block, or the stable symbol naming the failure. |
 | `tx_hash` | string | once a transaction was broadcast | The hash to track: present from submission onward, including when it later failed or timed out. |
 | `ledger` | number | when the run queried one | The latest ledger sequence observed before the verdict or submission. `check` never queries one, so it is absent there. |
 | `network` | string | when the endpoint is a named preset | `testnet`, `futurenet` or `mainnet`. Omitted — not guessed — for a custom `--rpc-url` that matches no preset. |
+| `auth_checked` | boolean | on successful `check` | `false`: the unsigned simulation sent no authorization entry, so the guard's `__check_auth` never ran. |
+| `note` | string | on successful `check` | The plain-language caveat that no auth entry or `__check_auth` evaluation occurred and the result is not a policy verdict. |
 
 The field names are a stable contract for the agent runtime and the sibling
 SDK: an existing field is never renamed or retyped, and new fields may only be
 added (the cost-estimate issue #435 is expected to append fee fields under this
-same rule rather than inventing parallel names).
+same rule rather than inventing parallel names). `check` reports the new
+`simulated` outcome so an unsigned simulation cannot be mistaken for an
+`allowed` guard verdict.
 
 ### `reason` values
 
@@ -309,8 +324,14 @@ agent-tx check --guard C... --asset C... --to G... --amount 1100
 Output shows:
 - `result`: `allowed` or `blocked`
 - If blocked: `reason` (the RPC's error code), plus `diagnostic_reason` decoded
-  from the diagnostic events when they are present
+  only from the guard's own `event_auth_checked, blocked, <reason>` event when
+  it is present (events from other contracts are ignored)
 - If allowed: `estimated_fee_stroops` (RPC's `minResourceFee`)
+
+With `--json`, a successful `check` reports `outcome: "simulated"`,
+`auth_checked: false`, and a `note` stating that no auth entry or `__check_auth`
+evaluation occurred. It never reports `outcome: "allowed"`; the exit code is
+still `0`.
 
 Example (blocked by per-tx cap):
 ```text

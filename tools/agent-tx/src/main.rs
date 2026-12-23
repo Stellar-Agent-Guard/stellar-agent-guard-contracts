@@ -741,7 +741,19 @@ struct RunReport {
     /// `mainnet`); absent for a custom `--rpc-url` that is not a preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     network: Option<String>,
+    /// Whether `__check_auth` actually ran for this result. Set to `false` by
+    /// `check`, which simulates without an auth entry: its success is not a
+    /// guard policy verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth_checked: Option<bool>,
+    /// Plain-language caveat for a result that is not a policy verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
 }
+
+/// The caveat every successful `check --json` result carries: the unsigned
+/// simulation is well-formed and costed, but no guarded authorization ran.
+const CHECK_NO_AUTH_NOTE: &str = "unsigned simulation: no authorization entry or __check_auth evaluation occurred; this is not a policy verdict";
 
 impl RunReport {
     fn new(outcome: &'static str, reason: Option<String>) -> Self {
@@ -751,12 +763,23 @@ impl RunReport {
             tx_hash: None,
             ledger: None,
             network: None,
+            auth_checked: None,
+            note: None,
         }
     }
 
     /// A run whose call the policy admitted.
     fn allowed() -> Self {
         Self::new("allowed", None)
+    }
+
+    /// A successful unsigned `check` simulation. The call was well-formed and
+    /// costed, but `check` sends no auth entry, so `__check_auth` never ran and
+    /// this is not a guard policy verdict.
+    fn simulated_check() -> Self {
+        Self::new("simulated", None)
+            .with_auth_checked(false)
+            .with_note(CHECK_NO_AUTH_NOTE)
     }
 
     /// A run the policy rejected, carrying the reason symbol behind the
@@ -783,6 +806,16 @@ impl RunReport {
 
     fn with_tx_hash(mut self, hash: &str) -> Self {
         self.tx_hash = Some(hash.to_string());
+        self
+    }
+
+    fn with_auth_checked(mut self, auth_checked: bool) -> Self {
+        self.auth_checked = Some(auth_checked);
+        self
+    }
+
+    fn with_note(mut self, note: &'static str) -> Self {
+        self.note = Some(note);
         self
     }
 
@@ -2199,6 +2232,72 @@ mod tests {
         assert!(map_submission_error("tx_too_early").contains("too early"));
         assert!(map_submission_error("tx_late_expiration").contains("expiration passed"));
         assert!(map_submission_error("unknown_err").contains("README.md Troubleshooting"));
+    }
+
+    /// Every `--flag` token named in a text, without the surrounding prose.
+    fn flags_named_in(text: &str) -> Vec<String> {
+        let mut flags = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find("--") {
+            rest = &rest[start + 2..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .unwrap_or(rest.len());
+            if end > 0 {
+                flags.push(format!("--{}", &rest[..end]));
+            }
+            rest = &rest[end..];
+        }
+        flags
+    }
+
+    #[test]
+    fn remediation_guidance_only_names_accepted_flags() {
+        // Every flag the submission-error guidance tells an operator to use
+        // must be accepted by every submitting subcommand.
+        for err in [
+            "tx_insufficient_fee",
+            "tx_bad_seq",
+            "tx_too_early",
+            "tx_late_expiration",
+            "unknown_err",
+        ] {
+            let guidance = map_submission_error(err);
+            for flag in flags_named_in(&guidance) {
+                for cmd in ["transfer", "transfer-from", "heartbeat"] {
+                    assert!(
+                        valid_flags_for_subcommand(cmd).contains(&flag.as_str()),
+                        "{err} guidance names `{flag}`, which `{cmd}` does not accept: {guidance}"
+                    );
+                }
+            }
+        }
+
+        // The troubleshooting pointer in `--help` must name a real flag too.
+        let help = tool_help();
+        let troubleshooting = help
+            .lines()
+            .find(|line| line.trim_start().starts_with("Troubleshooting:"))
+            .expect("tool_help names the troubleshooting table");
+        for flag in flags_named_in(troubleshooting) {
+            assert!(
+                valid_flags_for_subcommand("transfer").contains(&flag.as_str()),
+                "help troubleshooting names `{flag}`, which `transfer` does not accept: {troubleshooting}"
+            );
+        }
+
+        // The docs must not repeat flags the CLI never accepted.
+        for (name, doc) in [
+            ("README.md", include_str!("../../../README.md")),
+            ("tools/agent-tx/README.md", include_str!("../README.md")),
+        ] {
+            for stale in ["--fee-multiplier", "--sig-expiration-ledgers"] {
+                assert!(
+                    !doc.contains(stale),
+                    "{name} still recommends unsupported flag {stale}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4085,15 +4184,10 @@ mod tests {
     /// The guard's own rejection event as the RPC hands it back — topics
     /// `(event_auth_checked, blocked, <reason>)` — encoded as the diagnostic
     /// event XDR the simulation error carries.
-    fn blocked_event(reason: &str) -> String {
-        let topics = vec![
-            ScVal::Symbol(ScSymbol("event_auth_checked".try_into().unwrap())),
-            ScVal::Symbol(ScSymbol("blocked".try_into().unwrap())),
-            ScVal::Symbol(ScSymbol(reason.try_into().unwrap())),
-        ];
+    fn diagnostic_event(contract_id: Option<ContractId>, topics: Vec<ScVal>) -> String {
         let event = ContractEvent {
             ext: ExtensionPoint::V0,
-            contract_id: None,
+            contract_id,
             type_: ContractEventType::Diagnostic,
             body: ContractEventBody::V0(ContractEventV0 {
                 topics: VecM::try_from(topics).expect("topic count"),
@@ -4104,6 +4198,95 @@ mod tests {
             in_successful_contract_call: false,
             event,
         })
+    }
+
+    fn blocked_event(reason: &str) -> String {
+        diagnostic_event(
+            None,
+            vec![
+                ScVal::Symbol(ScSymbol("event_auth_checked".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("blocked".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol(reason.try_into().unwrap())),
+            ],
+        )
+    }
+
+    fn contract_id_of(address: &str) -> ContractId {
+        match address
+            .parse::<ScAddress>()
+            .expect("valid contract address")
+        {
+            ScAddress::Contract(id) => id,
+            other => panic!("expected contract address, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn check_diagnostic_reason_uses_only_guard_auth_checked_events() {
+        let guard: ScAddress = VALID_GUARD.parse().unwrap();
+        let guard_id = contract_id_of(VALID_GUARD);
+        let other_id = contract_id_of(VALID_TOKEN);
+
+        let guard_blocked = diagnostic_event(
+            Some(guard_id.clone()),
+            vec![
+                ScVal::Symbol(ScSymbol("event_auth_checked".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("blocked".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("per_tx_cap_exceeded".try_into().unwrap())),
+            ],
+        );
+        let unrelated = diagnostic_event(
+            Some(other_id.clone()),
+            vec![
+                ScVal::Symbol(ScSymbol("fn_call".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("transfer".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("not_a_guard_reason".try_into().unwrap())),
+            ],
+        );
+        let guard_other_topic = diagnostic_event(
+            Some(guard_id),
+            vec![
+                ScVal::Symbol(ScSymbol("fn_call".try_into().unwrap())),
+                ScVal::Symbol(ScSymbol("not_a_guard_reason".try_into().unwrap())),
+            ],
+        );
+
+        // Unrelated contract event first: the guard event still supplies the
+        // reason, and the unrelated trailing symbol is ignored.
+        let events = vec![
+            serde_json::json!({ "xdr": unrelated }),
+            serde_json::json!({ "xdr": guard_blocked }),
+        ];
+        assert_eq!(
+            guard_diagnostic_reason(&events, &guard),
+            Some("per_tx_cap_exceeded".to_string())
+        );
+
+        // Reversed order gives the same answer.
+        let reversed = vec![events[1].clone(), events[0].clone()];
+        assert_eq!(
+            guard_diagnostic_reason(&reversed, &guard),
+            Some("per_tx_cap_exceeded".to_string())
+        );
+
+        // No guard auth_checked block event: fall back cleanly to no reason.
+        let only_unrelated = vec![
+            serde_json::json!({ "xdr": diagnostic_event(
+                Some(other_id),
+                vec![
+                    ScVal::Symbol(ScSymbol("event_auth_checked".try_into().unwrap())),
+                    ScVal::Symbol(ScSymbol("blocked".try_into().unwrap())),
+                    ScVal::Symbol(ScSymbol("wrong_contract".try_into().unwrap())),
+                ],
+            ) }),
+            serde_json::json!({ "xdr": guard_other_topic }),
+        ];
+        assert_eq!(guard_diagnostic_reason(&only_unrelated, &guard), None);
+        assert_eq!(
+            guard_diagnostic_reason(&[serde_json::json!({ "xdr": "not-valid-xdr" })], &guard),
+            None
+        );
+        assert_eq!(guard_diagnostic_reason(&[], &guard), None);
     }
 
     fn json_report(report: &RunReport) -> serde_json::Value {
@@ -5397,6 +5580,39 @@ fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: &Reporter) -> Result<(), S
     Ok(())
 }
 
+/// The guard's own blocked reason from a failed simulation's diagnostic events.
+///
+/// Only an event emitted by `guard` whose topics are
+/// `(event_auth_checked, blocked, <symbol>)` is a policy diagnostic. Events
+/// from other contracts, and events in any other shape, are ignored so an
+/// unrelated contract's topic can never become `diagnostic_reason`.
+fn guard_diagnostic_reason(events: &[serde_json::Value], guard: &ScAddress) -> Option<String> {
+    let ScAddress::Contract(expected) = guard else {
+        return None;
+    };
+    events.iter().find_map(|event| {
+        let b64 = event["xdr"].as_str().or_else(|| event.as_str())?;
+        let decoded = DiagnosticEvent::from_xdr_base64(b64, Limits::none()).ok()?;
+        if decoded.event.contract_id.as_ref() != Some(expected) {
+            return None;
+        }
+        let ContractEventBody::V0(body) = &decoded.event.body;
+        let topic = |index: usize| match body.topics.get(index) {
+            Some(ScVal::Symbol(symbol)) => Some(symbol.to_string()),
+            _ => None,
+        };
+        if topic(0).as_deref() != Some("event_auth_checked")
+            || topic(1).as_deref() != Some("blocked")
+        {
+            return None;
+        }
+        body.topics.last().and_then(|last| match last {
+            ScVal::Symbol(symbol) => reason_symbol(&String::from_utf8_lossy(&symbol.0)),
+            _ => None,
+        })
+    })
+}
+
 /// Simulate a prospective transfer and display the decision (allowed/blocked with reason)
 fn cmd_check(
     rpc: &Rpc,
@@ -5438,9 +5654,16 @@ fn cmd_check(
 
     let sim = rpc.simulate(&b64_encode_xdr(&env));
     // `check` submits nothing and never queries a ledger, so its object carries
-    // no `ledger`; the verdict itself comes from the same mapping the
-    // submitting commands use.
-    let report = reporter.complete(simulation_report(&sim), None);
+    // no `ledger`. A successful run is an unsigned simulation, not a policy
+    // verdict: it sends no auth entry, so `__check_auth` never runs.
+    let report = reporter.complete(
+        if sim.get("error").is_some() {
+            simulation_report(&sim)
+        } else {
+            RunReport::simulated_check()
+        },
+        None,
+    );
 
     if let Some(err) = sim.get("error") {
         let reason = err["code"]
@@ -5450,20 +5673,8 @@ fn cmd_check(
         reporter.line(format_args!("result: blocked"));
         reporter.line(format_args!("reason: {reason}"));
         if let Some(events) = simulation_events(&sim) {
-            for ev in events {
-                if let Some(b64) = ev["xdr"].as_str() {
-                    let de: DiagnosticEvent = xdr(b64);
-                    let ContractEventBody::V0(v0) = &de.event.body;
-                    if v0.topics.len() >= 2 {
-                        // Extract the reason from the event topics
-                        if let ScVal::Symbol(reason) = &v0.topics[v0.topics.len() - 1] {
-                            // Convert ScSymbol to string for display
-                            let reason_str = String::from_utf8_lossy(&reason.0);
-                            reporter.line(format_args!("diagnostic_reason: {}", reason_str));
-                            break;
-                        }
-                    }
-                }
+            if let Some(reason) = guard_diagnostic_reason(events, guard) {
+                reporter.line(format_args!("diagnostic_reason: {reason}"));
             }
         }
     } else {
