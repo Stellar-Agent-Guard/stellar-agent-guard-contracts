@@ -8,13 +8,18 @@
 # variant absent from, duplicated in, or drifting from the §7.1 table.
 # Runtime: <1s (grep/awk-level, no codegen).
 #
-# Usage: ./scripts/check-spec-coverage.sh
+# Usage: ./scripts/check-spec-coverage.sh [SPEC_FILE] [TYPES_FILE]
+#   Defaults are SPEC.md and src/types.rs in the repository that holds this script,
+#   so it runs from any directory. Explicit paths are relative to the caller.
 # Exit codes: 0 = all good, 1 = violations found, 2 = usage/internal error.
 
 set -euo pipefail
 
-SPEC_FILE="${1:-SPEC.md}"
-TYPES_FILE="${2:-src/types.rs}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
+
+SPEC_FILE="${1:-${ROOT_DIR}/SPEC.md}"
+TYPES_FILE="${2:-${ROOT_DIR}/src/types.rs}"
 
 if [[ ! -f "$SPEC_FILE" ]]; then
     echo "ERROR: SPEC file not found: $SPEC_FILE" >&2
