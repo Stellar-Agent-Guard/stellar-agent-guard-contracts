@@ -437,7 +437,7 @@ fn parse_call_with_symbols(
                 let from_is_self = args
                     .get(0u32)
                     .is_some_and(|from| is_self_party(env, self_addr, from));
-                let spender_is_self = fn_name != &fn_transfer_from
+                let spender_is_self = fn_name != fn_transfer_from
                     || args
                         .get(1u32)
                         .is_some_and(|spender| is_self_party(env, self_addr, spender));
