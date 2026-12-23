@@ -449,7 +449,10 @@ as `transfer`.
 Submission fees use RPC `getFeeStats.inclusionFee.mode` plus the simulated
 `minResourceFee` and the guard-footprint fee allowance. `--inclusion-fee
 <stroops>` overrides the network-reported inclusion fee. If fee statistics are
-unavailable, the tool reports that it is using the 100-stroop fallback.
+unavailable, the tool reports that it is using the 100-stroop fallback. The
+signature expiration ledger is built from the latest ledger plus 10,000; there
+is no flag for it, so resubmit after re-running the command if `tx_late_expiration`
+appears.
 
 RPC transport failures, HTTP failures, JSON-RPC rejections, and simulation-level
 transaction rejections are reported as distinct outcomes. `--expect-blocked`
@@ -503,7 +506,7 @@ This tool serves as the prototype for the SDK signing path. Its design decisions
 
 ## Troubleshooting
 
-See the [Troubleshooting section in the root README](../../README.md#troubleshooting) for submission error mappings and remediation flags (e.g., `--fee-multiplier`).
+See the [Troubleshooting section in the root README](../../README.md#troubleshooting--submission-errors) for submission error mappings and remediation flags (e.g., `--inclusion-fee`).
 
 ---
 *Link this file from the root README's repository-layout section and from CONTRIBUTING.md's project structure.*
