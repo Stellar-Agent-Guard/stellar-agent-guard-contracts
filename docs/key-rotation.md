@@ -214,7 +214,7 @@ When an agent machine dies or its secret is lost without suspected compromise:
 Ordering: **freeze → rotate → unfreeze.** Do not rotate first.
 
 **Rationale (freeze first — stop the bleeding before the ceremony).**
-`AdminFrozen` is decision-table gate #1 (SPEC §4): it blocks *every*
+`AdminFrozen` is decision-table gate #2 (SPEC §4): it blocks *every*
 authorization, including transfers signed with the leaked key and even that
 key's heartbeats. Rotation alone leaves a window — between suspicion and the
 rotation transaction confirming — in which the leaked key still authorizes
