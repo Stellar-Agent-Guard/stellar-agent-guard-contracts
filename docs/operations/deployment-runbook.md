@@ -257,7 +257,7 @@ changed (every field, including `paused`, is part of the digest).
 | `initialized: false`, `admin: null` | `initialize` never landed. | Do **not** redeploy: re-run step 4 against `<GUARD_ID>` and re-check. |
 | `agent_pubkey` is not `<AGENT_PUBKEY_HEX>` | The guard was initialized with a different agent key (wrong hex, or another deployment's key). | Stop the agent loop. Rotate the key through [`docs/key-rotation.md`](../key-rotation.md); a key change is admin-authorized and audited. |
 | `policy_hash: "e3b0c4…b855"` (`NO_POLICY_DIGEST`) or `has_policy: false` | No policy is installed — the account is default-deny. | Re-run step 5. The agent is safe (it can spend nothing) but cannot operate. |
-| `paused: true` | The policy's kill switch is on. | `set_policy` with `paused: false` (admin). Re-check the hash afterwards — pausing changes it. |
+| `paused: true` | The policy's kill switch is on. | Call `resume()` (admin) to flip `paused` back to `false` in place, preserving every other field and the rolling window. `set_policy` with `paused: false` is the legacy fallback (it replaces the whole configuration). Re-check the hash afterwards — pausing changes it. |
 | `admin_frozen: true` | An admin `freeze` is in effect. | `unfreeze` (admin); a heartbeat cannot clear an admin freeze. |
 | `heartbeat_expired: true` | The dead-man switch fired (grace elapsed with no heartbeat). | Start the agent heartbeat loop **first**, then `unfreeze` (admin). |
 | `outside_active_window: true` | `active_from`/`active_until` does not cover ledger time. | `set_policy` with a renewed window (admin). |

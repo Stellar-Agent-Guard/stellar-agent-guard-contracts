@@ -774,10 +774,10 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
 
 | Error Class / Code | What Happened | Exact Flag / Remediation | SPEC Ref / Notes |
 |---|---|---|---|
-| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher fee or use `--fee-multiplier <VAL>` (or bump resource fee / inclusion fee) to satisfy network pricing. | Stellar Core transaction pre-check |
+| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher inclusion fee: `agent-tx` accepts `--inclusion-fee <stroops>`, and `stellar contract invoke` accepts `--inclusion-fee <stroops>` (the deprecated `--fee` is an alias). The resource fee comes from simulation; `stellar contract invoke` also accepts `--resource-fee <stroops>` to override it. | Stellar Core transaction pre-check |
 | `tx_bad_seq` / `seq` | Sequence number collision or mismatch. The source account sequence has advanced or needs a refresh. | Fetch the latest account sequence from RPC (`agent-tx` fetches this automatically on run) and resubmit with the correct sequence. | Stellar Core sequence check |
 | `tx_too_early` | Transaction precondition ledger bounds are not yet met (ledger time is before `min_ledger`). | Wait for the next ledger or check node time synchronization. | Preconditions check |
-| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | Increase the signature expiration ledger delta (`--sig-expiration-ledgers <VAL>`) and resubmit. | Signature expiration check |
+| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | No CLI flag sets this. `agent-tx` builds the expiration from the current ledger plus 10,000 ledgers, and `stellar contract invoke` derives it from the current ledger. Resubmit or re-run the command so a fresh expiration is built from the latest ledger; check the RPC endpoint is returning a current ledger. | Signature expiration check |
 
 ## Installation
 
