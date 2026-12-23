@@ -66,10 +66,7 @@ where
             } else {
                 Value::Null
             };
-            let method = req_json["method"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
+            let method = req_json["method"].as_str().unwrap_or_default().to_string();
             served.lock().expect("record lock").push(method.clone());
 
             let result = responder(&method, idx, &req_json["params"]);
@@ -449,7 +446,10 @@ fn preflight_json_shape_covers_allowed_blocked_and_unsigned_paths() {
     assert!(value.get("network").is_none(), "{value}");
     assert_eq!(value.as_object().unwrap().len(), 2, "{value}");
     assert!(stderr.contains("send=no (preflight only)"), "{stderr}");
-    assert!(stderr.contains("RESULT: ALLOWED (preflight only)"), "{stderr}");
+    assert!(
+        stderr.contains("RESULT: ALLOWED (preflight only)"),
+        "{stderr}"
+    );
 
     // 2. Blocked signed preflight
     let account_xdr = account_entry_xdr(41);

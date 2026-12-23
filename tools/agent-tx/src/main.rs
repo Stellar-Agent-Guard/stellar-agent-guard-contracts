@@ -1967,12 +1967,8 @@ fn load_registry_at(path: &std::path::Path) -> Result<Registry, String> {
     if content.trim().is_empty() {
         return Ok(Registry::default());
     }
-    let reg: Registry = serde_json::from_str(&content).map_err(|err| {
-        format!(
-            "invalid guard registry JSON in '{}': {err}",
-            path.display()
-        )
-    })?;
+    let reg: Registry = serde_json::from_str(&content)
+        .map_err(|err| format!("invalid guard registry JSON in '{}': {err}", path.display()))?;
     if reg.guards.iter().any(|entry| entry.alias.trim().is_empty()) {
         return Err(format!(
             "invalid guard registry in '{}': entry has an empty alias",
@@ -4581,10 +4577,7 @@ mod tests {
             .try_account_seq(VALID_RECIPIENT)
             .expect_err("non-Account entry must error cleanly");
         assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
-        assert!(
-            err.to_string().contains("unexpected ledger entry"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("unexpected ledger entry"), "{err}");
 
         let negative_seq_url = start_json_stub(serde_json::json!({
             "entries": [{ "xdr": account_entry_xdr(-1) }]
@@ -4646,8 +4639,7 @@ mod tests {
         // touching the stub RPC.
         let dup_addr_args = argv(&["staging", VALID_GUARD, VALID_RECIPIENT, &mock.url]);
         let mut cli = Cli::new("guards", &dup_addr_args);
-        let err =
-            cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate address must fail");
+        let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate address must fail");
         assert!(err.contains("already registered"), "{err}");
         assert!(
             mock.methods().is_empty(),
@@ -4659,8 +4651,7 @@ mod tests {
         std::fs::write(&reg_path, "{ not valid json").expect("write corrupt registry");
         let fresh_args = argv(&["new", VALID_TOKEN, VALID_RECIPIENT, &mock.url]);
         let mut cli = Cli::new("guards", &fresh_args);
-        let err =
-            cmd_guards_add_at(&mut cli, &reg_path).expect_err("corrupt registry must fail");
+        let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("corrupt registry must fail");
         assert!(err.contains("invalid guard registry JSON"), "{err}");
         assert!(
             mock.methods().is_empty(),
