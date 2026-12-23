@@ -327,8 +327,10 @@ CI job runs, so a local pass and a CI pass are the same statement.
 ### Step 7 — verify the SBOM (optional but recommended for auditors)
 
 ```bash
-# Regenerate the SBOM from the same tag and diff the component list:
-cargo install cargo-cyclonedx --locked
+# Regenerate the SBOM from the same tag and diff the component list. Use the
+# CARGO_CYCLONEDX_VERSION that the tag's .github/workflows/release.yml pins
+# (tags cut before the pin existed do not record one there):
+cargo install cargo-cyclonedx@0.5.10 --locked
 cargo build --release --target wasm32v1-none
 cargo cyclonedx --format json --describe binaries --target wasm32v1-none
 # → stellar_agent_guard_contracts_lib-cdylib.cdx.json

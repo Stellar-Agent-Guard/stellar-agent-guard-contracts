@@ -12,6 +12,10 @@ on:
       - "rust-toolchain.toml"
   workflow_dispatch:
 
+# Exact tool version (issue #760); bump procedure: CONTRIBUTING.md, "Pinned cargo tools".
+env:
+  CARGO_FUZZ_VERSION: "0.13.2"
+
 jobs:
   # Bounded smoke run for `check_auth_full_path`.
   # Companion target `policy_config_deserialization` runs in `.github/workflows/ci.yml`
@@ -35,11 +39,12 @@ jobs:
       # Issue #632: cache the fuzz crate's dependency downloads so repeated runs
       # are shorter. The key includes every input that can change the resolved
       # dependency set — fuzz/Cargo.lock, fuzz/Cargo.toml, the workspace
-      # rust-toolchain.toml pin, and the nightly compiler the action installed
-      # (`cachekey`) — so a lockfile or toolchain change can never reuse a
-      # stale entry. There are deliberately no `restore-keys`: a cache miss
-      # rebuilds from fuzz/Cargo.lock, and a lockfile change must force that
-      # cold path rather than silently restoring an older graph.
+      # rust-toolchain.toml pin, the nightly compiler the action installed
+      # (`cachekey`), and the cargo-fuzz version — so a lockfile, toolchain, or
+      # tool change can never reuse a stale entry. There are deliberately no
+      # `restore-keys`: a cache miss rebuilds from fuzz/Cargo.lock, and a lockfile
+      # change must force that cold path rather than silently restoring an older
+      # graph.
       #
       # Cold-cache path (documented so it stays a checked property): delete this
       # workflow's cache entries in the Actions cache list, or bump the `fuzz-v2`
@@ -56,12 +61,12 @@ jobs:
           # `cachekey` hashes the installed rustc version, so changing the
           # pinned nightly date changes the key; rust-toolchain.toml is also
           # included for the workspace pin.
-          key: ${{ runner.os }}-fuzz-v2-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-fuzz-v2-${{ env.CARGO_FUZZ_VERSION }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('fuzz/Cargo.lock', 'fuzz/Cargo.toml', 'rust-toolchain.toml') }}
 
       # Before the smoke test, but after the cache: the install reuses the
       # cached registry when the key matches.
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install "cargo-fuzz@${CARGO_FUZZ_VERSION}" --locked
 
       - name: Run bounded check-auth smoke test
         run: cargo +${{ steps.toolchain.outputs.name }} fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
@@ -80,6 +85,6 @@ jobs:
         with:
           toolchain: nightly-2026-12-01
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install "cargo-fuzz@${CARGO_FUZZ_VERSION}" --locked
       - name: Run bounded heartbeat smoke test
         run: cargo +${{ steps.toolchain.outputs.name }} fuzz run heartbeat_input --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096

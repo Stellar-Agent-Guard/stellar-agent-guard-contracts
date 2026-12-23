@@ -9,6 +9,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Exact tool version (issue #760); bump procedure: CONTRIBUTING.md, "Pinned cargo tools".
+env:
+  CARGO_FUZZ_VERSION: "0.13.2"
+
 jobs:
   # Job name must stay exactly `ci`: the repo's `main-protection` ruleset
   # requires the `ci` status check on `main` (recorded in
@@ -48,13 +52,15 @@ jobs:
             ~/.cargo/git
             target
             tools/agent-tx/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock') }}-fuzz-${{ env.CARGO_FUZZ_VERSION }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-
             ${{ runner.os }}-cargo-
 
       - name: Dependency security and license policy
-        uses: EmbarkStudios/cargo-deny-action@v2
+        # Exact release: the action's image bundles cargo-deny (v2.1.5 ships
+        # 0.22.2, the version dependency-risk.yml installs), so `@v2` would move it.
+        uses: EmbarkStudios/cargo-deny-action@v2.1.5
         with:
           rust-version: "1.85.0"
           arguments: --all-features
@@ -169,7 +175,7 @@ jobs:
           toolchain: nightly-2026-12-01
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install "cargo-fuzz@${CARGO_FUZZ_VERSION}" --locked
 
       - name: Seed valid PolicyConfig corpus
         run: cargo +${{ steps.nightly.outputs.name }} run --manifest-path fuzz/Cargo.toml --bin seed-policy-config

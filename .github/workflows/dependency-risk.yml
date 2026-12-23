@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+# Exact tool version (issue #760); bump procedure: CONTRIBUTING.md, "Pinned cargo tools".
+# Keep equal to the cargo-deny bundled in ci.yml's cargo-deny-action release.
+env:
+  CARGO_DENY_VERSION: "0.22.2"
+
 jobs:
   dependency-risk-report:
     runs-on: ubuntu-latest
@@ -44,12 +49,12 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          # The resolved graph and the policy that judges it: either change
+          # The tool, the resolved graph, and the policy that judges it: any change
           # must produce a fresh report, never a cached one.
-          key: ${{ runner.os }}-cargo-deny-${{ hashFiles('Cargo.lock', 'deny.toml') }}
+          key: ${{ runner.os }}-cargo-deny-${{ env.CARGO_DENY_VERSION }}-${{ hashFiles('Cargo.lock', 'deny.toml') }}
 
       - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+        run: cargo install "cargo-deny@${CARGO_DENY_VERSION}" --locked
 
       # `|| true` is the non-blocking half: any advisory, license, or source
       # finding is captured in the report instead of failing the scheduled run.
