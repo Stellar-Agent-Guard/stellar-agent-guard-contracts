@@ -273,7 +273,7 @@ if [[ "$PAUSED" == "false" ]]; then
 elif [[ "$PAUSED" == "null" ]]; then
     skip "paused not in response"
 else
-    fail "paused: $PAUSED — run set_policy with paused:false (admin)"
+    fail "paused: $PAUSED — run 'resume' (admin) to clear the pause in place (legacy fallback: set_policy with paused:false)"
 fi
 
 if [[ "$HB_EXPIRED" == "false" || "$HB_EXPIRED" == "null" ]]; then
