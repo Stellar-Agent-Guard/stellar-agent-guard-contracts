@@ -28,6 +28,7 @@ jobs:
       # a moving compiler and silently override the file, which is exactly the
       # drift issue #67 removes.
       - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        id: pinned-toolchain
         run: |
           set -euo pipefail
           channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
@@ -39,6 +40,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update \
             --target wasm32v1-none --component clippy --component rustfmt
           rustc --version
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -53,10 +55,18 @@ jobs:
             ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-
             ${{ runner.os }}-cargo-
 
+      # Issue #749: cargo-deny used to carry its own hardcoded compiler
+      # (`rust-version: "1.85.0"`), which was both below the 1.91.0 MSRV and a
+      # second version declaration next to the pin. Dependency policy is judged
+      # here by the compiler that builds the rest of this job, so the input is
+      # the channel read from rust-toolchain.toml above (currently 1.99.0) —
+      # one pin, one place, same rule as the install step. The declared MSRV
+      # floor is proven separately by the `msrv` job, which reads
+      # `rust-version` from Cargo.toml; this job deliberately runs on the pin.
       - name: Dependency security and license policy
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           arguments: --all-features
 
       - name: Format check
