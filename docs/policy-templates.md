@@ -39,6 +39,10 @@ policy *edit* preserves both the window and the clock (issue #289); use `reset_w
 for an explicit, admin-attested window reset. Invalid configs are rejected with
 `InvalidConfig` and leave the existing policy unchanged (fail-closed, SPEC §8).
 
+`policy.schema.json` sets `additionalProperties: false` at both the top level and on
+nested rule objects (`protocolRule`, `assetCap`, `recipientCap`), so unknown JSON fields
+are **rejected** rather than silently ignored (preventing typos from weakening a policy).
+
 ## The presets
 
 ### 1. Day-trader agent — high per-tx, tight window
@@ -141,6 +145,40 @@ savings account an agent can top up but never meaningfully spend from.
   key, and freeze/unfreeze the account. Guard it like a key that can reconfigure the
   firewall — because that is what it is.
 
+## Check and fingerprint a policy before installing it
+
+Two offline `agent-tx` commands work on a policy file (no network, no keys):
+
+```bash
+# Catch mistakes: contract-invalid settings are errors, surprising ones are warnings.
+agent-tx policy-lint my-policy.json --guard C...GUARD
+
+# Print the canonical form and the hash the guard will report from policy_hash().
+agent-tx policy-hash my-policy.json
+```
+
+**`policy-lint`** reports each finding with a JSON-pointer field path, for example
+`error /recipients/1: is also in /blocked_recipients/0 ...` or
+`warning /dms_grace_secs: 0 disables the dead-man switch ...`. An *error* means the
+contract would reject the policy (`InvalidConfig`, SPEC §8); a *warning* is accepted by
+the contract but is probably not what you meant (an ignored allowlist, no spend cap, a
+disabled dead-man switch, a wildcard protocol, a paused policy). Pass `--guard` to also
+catch the guard's own address in a list. Exit code 1 means errors; `--deny-warnings`
+turns warnings into exit code 2 for CI. The lint does not replace the on-chain
+`validate_policy` read, which stays authoritative.
+
+**`policy-hash`** prints the canonical JSON (sorted keys, 128-bit caps as decimal
+strings, optional fields written out, no whitespace) and then `policy_hash: <hex>`. Files
+that differ only in formatting, key order or optional-field spelling print identical
+output. List order is significant and is preserved, because the contract hashes lists in
+the order given. The hash is the SHA-256 of the canonical XDR of the policy, i.e. the same
+value `policy_hash()` returns once the policy is installed, so a deployment reviewer can
+compare the approved file with the installed policy. `--json` adds the XDR hex.
+
+Both commands accept exactly the shape of
+[`policy.schema.json`](../policy.schema.json): all fifteen fields present, no unknown
+keys, addresses of the right kind.
+
 ## CI keeps these files honest
 
 `src/policy_preset_tests.rs` discovers every `*.json` file in
@@ -152,6 +190,49 @@ against [`policy.schema.json`](../policy.schema.json). If a preset stops parsing
 validating, or stops round-tripping, `cargo test` fails — preset rot cannot ship
 silently, and adding a file without validation is impossible because discovery is
 dynamic.
+
+`tests/fixtures/policy-hash-vectors.json` records the expected hash for every preset and
+for a policy that exercises every nested field. The contract tests
+(`src/policy_preset_tests.rs`, `tests/policy_hash_encoding.rs`) and the `agent-tx` tests
+(`tools/agent-tx/src/policy.rs`) both check against it, so the CLI and the contract
+cannot disagree on the hash without a failing test.
+
+## Field-by-field examples
+
+Every policy field has one example the schema accepts and one it rejects. The
+examples live in [`tests/fixtures/policy-field-examples.json`](../tests/fixtures/policy-field-examples.json)
+and are validated against `policy.schema.json` in `tests/policy_schema.rs`, so
+this table cannot drift from the schema. Each example is substituted into an
+otherwise valid policy; nested fields (`protocols[]`, `asset_caps[]`,
+`recipient_window_caps[]`) are substituted into a single array entry. Window
+caps, per-recipient caps, per-asset caps, assets, protocols, recipients and the
+activation bounds (`active_from`, `active_until`) are all covered.
+
+| Field | Valid example | Rejected example | Why it is rejected |
+|---|---|---|---|
+| `per_tx_cap` | `"500"` | `"-5"` | Caps are non-negative decimal strings; a minus sign does not match the pattern. |
+| `window_secs` | `3600` | `-1` | Window length is an unsigned integer; negative values are below the minimum. |
+| `window_cap` | `"150"` | `"1.5"` | Caps are whole-number decimal strings; fractions are rejected. |
+| `assets` | `["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"]` | `["not-a-contract"]` | Every asset must be a contract StrKey (C...). |
+| `protocols` | `[{"contract":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7","fns":["swap"],"paused":false}]` | `[{"contract":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"}]` | A protocol rule needs a contract StrKey (C...), not an account address (G...). |
+| `recipients` | `["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"]` | `["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"]` | Recipients are account StrKeys (G...); a contract address is rejected. |
+| `recipient_window_caps` | `[{"recipient":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX","cap":"10"}]` | `[{"recipient":"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"}]` | Each entry needs both `recipient` and `cap`. |
+| `blocked_recipients` | `["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"]` | `["not-an-account"]` | Blocked recipients are account StrKeys (G...). |
+| `asset_caps` | `[{"asset":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7","per_tx_cap":"10","paused":false}]` | `[{"asset":"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"}]` | Each entry needs both `asset` and `per_tx_cap`. |
+| `allow_any_recipient` | `true` | `"yes"` | Must be a JSON boolean, not a string. |
+| `active_from` | `1700000000` | `-1` | Activation start is an unsigned Unix timestamp; negative values are rejected. |
+| `active_until` | `1800000000` | `"tomorrow"` | Activation end is an unsigned Unix timestamp (0 means unrestricted); text is rejected. |
+| `paused` | `true` | `1` | Must be a JSON boolean, not a number. |
+| `dms_grace_secs` | `60` | `-60` | Dead-man's-switch grace is an unsigned integer; negative values are rejected. |
+| `protocol_calls_per_window` | `5` | `4294967296` | Fits in a u32; 2^32 is one above the maximum. |
+| `protocols[].contract` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | Contract StrKey (C...) required. |
+| `protocols[].fns` | `["swap","deposit"]` | `["swap","swap"]` | Function names must be unique; null (wildcard) is also valid. |
+| `protocols[].paused` | `true` | `"true"` | Must be a JSON boolean, not a string. |
+| `asset_caps[].asset` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | Contract StrKey (C...) required. |
+| `asset_caps[].per_tx_cap` | `"0"` | `"-1"` | Non-negative decimal string required. |
+| `asset_caps[].paused` | `true` | `"no"` | Must be a JSON boolean. |
+| `recipient_window_caps[].recipient` | `"GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"` | `"CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"` | Account StrKey (G...) required. |
+| `recipient_window_caps[].cap` | `"0"` | `10` | Caps are decimal strings, not JSON numbers. |
 
 ## See also
 

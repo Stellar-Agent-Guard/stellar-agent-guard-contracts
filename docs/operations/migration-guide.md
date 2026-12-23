@@ -89,6 +89,16 @@ policy does not put anything at risk; it only defines what the agent may authori
 it, do that as a deliberate later edit (or account for the clock from the start — a first
 install arms it at install time, and a later edit leaves it running, per issue #289).
 
+### Policy schema evolution and new fields
+
+`PolicyConfig` is a Soroban `#[contracttype]` struct and `policy.schema.json` marks all
+top-level fields as `required`. When a contract upgrade adds a new field to `PolicyConfig`,
+an older policy JSON that omits the new field is **rejected** rather than silently
+defaulted (pinned by `tests/fixtures/policy-config-migration.json` and
+`tests/policy_schema.rs`). Before calling `set_policy` after a contract upgrade, populate
+any newly added fields explicitly (for example, `[]` for new list fields or `0` for new
+numeric caps).
+
 ## 3. Rehearse with one unit
 
 Send a deliberately small amount and verify it arrives. This is the last cheap abort point.
@@ -225,3 +235,6 @@ Notes on the exit policy:
   migrated agent.
 - [SPEC §1](../../SPEC.md#1-mechanism-and-non-custodial-guarantee) — the custody guarantee
   this guide transfers into.
+- [Release notes — security-impacting change categories](release-notes-sample.md) —
+  releases flagging policy, ABI, storage, or event changes may require re-verifying
+  migration steps before upgrading.

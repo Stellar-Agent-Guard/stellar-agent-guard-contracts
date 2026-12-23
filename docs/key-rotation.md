@@ -100,9 +100,11 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 # → success (no event yet — simulation only)
 ```
 
-**Verify:** the simulation succeeds. There is no config validation to trip
-here (a pubkey is just 32 bytes), so a failure means the admin auth or the
-contract ID is wrong — fix that before proceeding.
+**Verify:** the simulation succeeds. The only config-style rejection is an
+all-zero `new_pubkey` (`InvalidConfig`, #4): a zero Ed25519 key can never
+verify a signature and would permanently brick the account. Otherwise a
+failure means the admin auth or the contract ID is wrong — fix that before
+proceeding.
 
 ### 3. Rotate (admin transaction)
 
@@ -357,6 +359,11 @@ event), but treat the policy as hostile until re-attested:
   reversal used by the incident variant
 - [heartbeat](functions/heartbeat.md) — proving the new key through the
   real `__check_auth` path
+- `signer_rotation_custom_account_enforced_boundary_scenario`
+  (`src/integration_tests.rs`) and
+  [`tests/fixtures/signer_rotation_boundary.json`](../tests/fixtures/signer_rotation_boundary.json)
+  (indexed in [`tests/fixtures/index.json`](../tests/fixtures/index.json)) —
+  host-routed enforcing-auth integration evidence around the rotation boundary
 - [Dead-Man Switch](concepts/dead-man-switch.md) — why `unfreeze` restarts
   the clock
 - [Agent runtime loop](../examples/agent-loop.md) — heartbeat cadence and

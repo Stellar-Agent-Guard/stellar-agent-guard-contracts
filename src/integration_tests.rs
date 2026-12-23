@@ -353,6 +353,16 @@ struct AuthMeters {
     memcmp: i64,
 }
 
+/// Host accounting for one `__check_auth` frame, used by the allocation
+/// regression test (issue #585).
+#[derive(Debug, Clone, Copy)]
+struct AllocMeters {
+    /// Bytes the frame allocated through the host's metered allocator.
+    mem_bytes: i64,
+    /// CPU instructions charged to the frame.
+    instructions: i64,
+}
+
 /// Number of events named `name` emitted by the **most recent** top-level
 /// invocation (SPEC §9).
 ///
@@ -600,6 +610,21 @@ impl MockNestedRouter {
     pub fn route(env: &Env, account: &Address, asset: &Address, to: &Address, amount: i128) {
         account.require_auth();
         MockAssetClient::new(env, asset).transfer(account, to, &amount);
+    }
+
+    pub fn route_two(
+        env: &Env,
+        account: &Address,
+        asset: &Address,
+        first_to: &Address,
+        first_amount: i128,
+        second_to: &Address,
+        second_amount: i128,
+    ) {
+        account.require_auth();
+        let asset_client = MockAssetClient::new(env, asset);
+        asset_client.transfer(account, first_to, &first_amount);
+        asset_client.transfer(account, second_to, &second_amount);
     }
 }
 
@@ -1538,6 +1563,32 @@ impl Harness {
         }
     }
 
+    /// Run one real, agent-signed transfer authorization and return its
+    /// outcome with the host's memory and instruction accounting for that
+    /// root `__check_auth` frame (issue #585). Unlike `measure_authorization`
+    /// this accepts either verdict, so allow and deny paths share one probe.
+    fn measure_allocation(
+        &mut self,
+        to: &Address,
+        amount: i128,
+    ) -> (Result<(), Result<GuardError, InvokeError>>, AllocMeters) {
+        let root = self.transfer_invocation(&self.guard, to, amount);
+        let context = self.transfer_context(&self.guard, to, amount);
+        let outcome = self.invoke_check_auth_context(&root, context);
+        let detailed = self
+            .env
+            .host()
+            .get_detailed_last_invocation_resources()
+            .expect("the check_auth frame is metered");
+        (
+            outcome,
+            AllocMeters {
+                mem_bytes: detailed.resources.mem_bytes,
+                instructions: detailed.resources.instructions,
+            },
+        )
+    }
+
     /// Invoke `__check_auth` directly via host routing and return the exact outcome:
     /// `Ok(())` on authorization success,
     /// `Err(Ok(err))` if `__check_auth` returned contract error `err`, or
@@ -2185,6 +2236,72 @@ fn detailed_check_reports_none_for_disabled_caps() {
     assert_eq!(detail.effective_window_cap, None);
 }
 
+/// Issue #348: the consumption read is defined (zeroed, never trapping) with
+/// no policy installed — the default-deny state has no window to report.
+#[test]
+fn window_consumption_is_empty_without_a_policy() {
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let wc = client.window_consumption();
+    assert_eq!(wc.total, 0);
+    assert_eq!(wc.entries, 0);
+}
+
+/// Issue #348: the read reports live consumption after zero, partial and full
+/// use of the rolling window, and prunes expired entries on a rollover.
+#[test]
+fn window_consumption_tracks_spend_and_rolls_over() {
+    let mut h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 100;
+    policy.window_cap = 100;
+    policy.window_secs = 60;
+    h.install_policy(&policy);
+    let recv = h.recv.clone();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+
+    // Zero consumption: policy installed, nothing spent.
+    h.set_time(1_000);
+    let wc = client.window_consumption();
+    assert_eq!((wc.total, wc.entries), (0, 0));
+
+    // Partial consumption: one entry, expiring at 1000 + 60.
+    h.transfer(&recv, 60);
+    let wc = client.window_consumption();
+    assert_eq!(wc.total, 60);
+    assert_eq!(wc.entries, 1);
+
+    // Full consumption: a second entry fills the cap.
+    h.set_time(1_010);
+    h.transfer(&recv, 40);
+    let wc = client.window_consumption();
+    assert_eq!(wc.total, 100);
+    assert_eq!(wc.entries, 2);
+
+    // Rollover: at 1060 the first entry is exactly expired, at 1070 the second
+    // is too — the read prunes rather than replaying the cached total.
+    h.set_time(1_060);
+    let wc = client.window_consumption();
+    assert_eq!((wc.total, wc.entries), (40, 1));
+
+    h.set_time(1_070);
+    let wc = client.window_consumption();
+    assert_eq!((wc.total, wc.entries), (0, 0));
+}
+
+/// Issue #348: with the rolling window disabled, the read remains
+/// well-defined and reports zero consumption.
+#[test]
+fn window_consumption_is_empty_when_window_disabled() {
+    let h = Harness::new();
+    let mut policy = h.base_policy();
+    policy.window_secs = 0;
+    h.install_policy(&policy);
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let wc = client.window_consumption();
+    assert_eq!((wc.total, wc.entries), (0, 0));
+}
+
 #[test]
 fn blocked_detailed_check_reports_headroom_without_writing_window() {
     let mut h = Harness::new();
@@ -2780,6 +2897,32 @@ fn recipient_allowlist_blocked() {
         .at(1_000)
         .expect_block(GuardError::RecipientNotAllowed, &other, 5)
         .expect_transfer(&recv, 5); // allowlisted recipient still fine
+}
+
+/// Issue #369: the recipient allowlist accepts any `Address`, including a
+/// contract address (the common case for paying a protocol/router). Pin the
+/// host-routed path for both admission and denial.
+#[test]
+fn recipient_allowlist_accepts_contract_address() {
+    let mut h = Harness::new();
+    let contract_recv = h.env.register(MockProtocol, ());
+    let other_contract = h.env.register(MockProtocol, ());
+    let mut p = h.base_policy();
+    p.recipients = soroban_sdk::vec![&h.env, contract_recv.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&contract_recv, 10);
+    assert!(
+        h.emitted_allowed_auth(),
+        "a contract address present in `recipients` must be admitted"
+    );
+
+    let reason = h.transfer_blocked_reason(&other_contract, 10);
+    assert!(
+        reason.contains("recipient_not_allowed"),
+        "a different contract address must be blocked with recipient_not_allowed, got: {reason}"
+    );
 }
 
 #[test]
@@ -3845,6 +3988,125 @@ fn wrong_signature_is_rejected_by_host_crypto() {
     h.transfer(&recv, 5);
 }
 
+/// SPEC §10.1 / issue #576: a signed authorization binds to the full
+/// invocation; changing recipient, asset, amount, or function invalidates it.
+#[test]
+fn signed_auth_cannot_be_replayed_with_changed_invocation_fields() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.per_tx_cap = 100;
+    p.window_cap = 1_000;
+    p.recipients = soroban_sdk::vec![&h.env, recv.clone(), other.clone()];
+    // A second allowlisted asset so "changed asset" is still policy-admissible.
+    let other_asset = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &other_asset).initialize(&h.guard, &1_000_000_000);
+    p.assets = soroban_sdk::vec![&h.env, h.asset.clone(), other_asset.clone()];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    let root_a = h.transfer_invocation(&h.guard, &recv, 5);
+    let nonce = h.guard_nonce;
+    h.guard_nonce += 1;
+    let payload_a = h.payload(nonce, &root_a);
+    let sig_a = h.agent.sign(&payload_a).to_bytes();
+    let signature_expiration_ledger = h.signature_expiration_ledger();
+
+    let assert_replay_blocked =
+        |h: &Harness, label: &str, root_b: SorobanAuthorizedInvocation, invoke: &dyn Fn()| {
+            let entry = SorobanAuthorizationEntry {
+                credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+                    address: xdr::ScAddress::from(&h.guard),
+                    nonce,
+                    signature_expiration_ledger,
+                    signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+                }),
+                root_invocation: root_b,
+            };
+            h.env.set_auths(&[entry]);
+            let err =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(invoke)).expect_err(label);
+            let msg = panic_message(err.as_ref());
+            assert!(
+                msg.contains("failed ED25519 verification"),
+                "{label}: expected stable host signature-verification rejection, got: {msg}"
+            );
+        };
+
+    // Changed recipient.
+    let changed_recipient = h.transfer_invocation(&h.guard, &other, 5);
+    assert_ne!(payload_a, h.payload(nonce, &changed_recipient));
+    let h_ref = &h;
+    let recv_ref = other.clone();
+    assert_replay_blocked(&h, "changed recipient", changed_recipient, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed amount.
+    let changed_amount = h.transfer_invocation(&h.guard, &recv, 6);
+    assert_ne!(payload_a, h.payload(nonce, &changed_amount));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed amount", changed_amount, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer(&h_ref.guard, &recv_ref, &6);
+    });
+
+    // Changed asset (contract address in invocation).
+    let changed_asset = h.invocation(
+        &other_asset,
+        "transfer",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_asset));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    let other_asset_ref = other_asset.clone();
+    assert_replay_blocked(&h, "changed asset", changed_asset, &|| {
+        MockAssetClient::new(&h_ref.env, &other_asset_ref).transfer(&h_ref.guard, &recv_ref, &5);
+    });
+
+    // Changed function.
+    let changed_fn = h.invocation(
+        &h.asset,
+        "transfer_from",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            h.guard.clone().into_val(&h.env),
+            recv.clone().into_val(&h.env),
+            5i128.into_val(&h.env),
+        ],
+    );
+    assert_ne!(payload_a, h.payload(nonce, &changed_fn));
+    let h_ref = &h;
+    let recv_ref = recv.clone();
+    assert_replay_blocked(&h, "changed function", changed_fn, &|| {
+        MockAssetClient::new(&h_ref.env, &h_ref.asset).transfer_from(
+            &h_ref.guard,
+            &h_ref.guard,
+            &recv_ref,
+            &5,
+        );
+    });
+
+    // Control: original signed invocation still authorizes its own call.
+    let honest = SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::Address(SorobanAddressCredentials {
+            address: xdr::ScAddress::from(&h.guard),
+            nonce,
+            signature_expiration_ledger,
+            signature: ScVal::Bytes(ScBytes::try_from(sig_a.to_vec()).unwrap()),
+        }),
+        root_invocation: root_a,
+    };
+    h.env.set_auths(&[honest]);
+    MockAssetClient::new(&h.env, &h.asset).transfer(&h.guard, &recv, &5);
+}
+
 /// SPEC §10.1: a signature captured for tx A binds to A's host-computed
 /// payload digest (invocation + nonce + expiry ledger + network) and cannot
 /// authorize tx B — even though tx B is policy-admissible on its own, so
@@ -4021,6 +4283,43 @@ fn agent_signature_does_not_confer_admin_authority() {
 
     // Control: the admin's own auth entry authorizes the identical call.
     h.unfreeze();
+}
+
+#[test]
+fn initialize_rejects_all_zero_agent_pubkey() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let guard = env.register(PolicyEngine, ());
+    let admin = env.register(MockAdmin, ());
+
+    let err = try_contract_error(
+        PolicyEngineClient::new(&env, &guard)
+            .try_initialize(&admin, &BytesN::from_array(&env, &[0u8; 32])),
+    );
+    assert_eq!(err, GuardError::InvalidConfig);
+
+    // Rejection must not partially initialize the account.
+    let initialized: Option<bool> = env.as_contract(&guard, || {
+        env.storage().instance().get(&DataKey::Initialized)
+    });
+    assert_ne!(initialized, Some(true));
+}
+
+#[test]
+fn rotate_agent_key_rejects_all_zero_agent_pubkey() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    h.install_policy(&h.base_policy());
+    h.set_time(1_000);
+
+    let err = try_contract_error(
+        PolicyEngineClient::new(&h.env, &h.guard)
+            .try_rotate_agent_key(&BytesN::from_array(&h.env, &[0u8; 32])),
+    );
+    assert_eq!(err, GuardError::InvalidConfig);
+
+    // Failed rotation must not change the stored key; the original key still works.
+    h.transfer(&recv, 5);
 }
 
 #[test]
@@ -8363,4 +8662,956 @@ fn transfer_from_with_the_guard_as_spender_is_parsed_and_scored() {
     assert_eq!(result, Ok(()));
     assert_eq!(h.emitted_allowed_auth_count(), 1);
     assert_eq!(h.stored_window().unwrap().total, 5);
+}
+
+#[test]
+fn authorization_allocation_stays_within_budget_on_allow_and_deny() {
+    // ── Why this test exists (issue #585) ─────────────────────────────────
+    // An allocation regression in the authorization path can make a correct
+    // policy unusable under Soroban's per-transaction resource limits without
+    // changing any verdict. Verdict tests cannot see that, so this pins the
+    // host-metered `mem_bytes` and `instructions` of a real, signed
+    // `__check_auth` frame for one representative allow and one deny.
+    //
+    // ── Budget and threshold rationale ────────────────────────────────────
+    // * Measured on the host-routed path (`try_invoke_contract_check_auth`), so
+    //   the numbers describe exactly the `__check_auth` frame, not the asset
+    //   call that triggers it.
+    // * The metering is deterministic for a fixed soroban-sdk version and a
+    //   fixed harness policy: repeated runs return identical values, which the
+    //   test asserts. The ceilings therefore need headroom only for legitimate
+    //   growth, not for noise.
+    // * Each ceiling is the measured value rounded up with about 25% headroom.
+    //   That is tight enough that an accidental extra allocation of a few
+    //   hundred bytes per entry or a doubled storage read trips it, and loose
+    //   enough that a soroban-sdk bump that shifts costs by a few percent does
+    //   not. If a deliberate change raises the cost, update the constant in
+    //   the same PR and say why in the PR body.
+    // * The Soroban network limits are far higher (tens of MB of memory and
+    //   100M instructions per transaction), so these ceilings are a regression
+    //   tripwire well inside the real limit, not the limit itself.
+    const ALLOW_MEM_BYTES_CEILING: i64 = 25_000;
+    const ALLOW_INSTRUCTIONS_CEILING: i64 = 780_000;
+    const DENY_MEM_BYTES_CEILING: i64 = 20_000;
+    const DENY_INSTRUCTIONS_CEILING: i64 = 745_000;
+
+    let mut h = Harness::new();
+    let policy = h.base_policy();
+    h.install_policy(&policy);
+    let recv = h.recv.clone();
+    let stranger = Address::generate(&h.env);
+
+    // Allow: allowlisted asset and recipient.
+    let (outcome, allow) = h.measure_allocation(&recv, 5);
+    assert_eq!(outcome, Ok(()), "the harness policy allows this transfer");
+
+    // Deny: same shape, recipient outside the allowlist.
+    let (outcome, deny) = h.measure_allocation(&stranger, 5);
+    assert_eq!(
+        outcome,
+        Err(Ok(GuardError::RecipientNotAllowed)),
+        "an unlisted recipient must be denied"
+    );
+
+    std::println!("allocation allow={allow:?} deny={deny:?}");
+
+    // Determinism: the same call, measured again, costs exactly the same.
+    let (_, allow_again) = h.measure_allocation(&recv, 5);
+    assert_eq!(
+        allow.mem_bytes, allow_again.mem_bytes,
+        "mem_bytes is deterministic"
+    );
+    assert_eq!(
+        allow.instructions, allow_again.instructions,
+        "instructions are deterministic"
+    );
+
+    assert!(
+        allow.mem_bytes > 0 && deny.mem_bytes > 0,
+        "the probe must observe real allocations, got allow={allow:?} deny={deny:?}"
+    );
+    assert!(
+        allow.mem_bytes <= ALLOW_MEM_BYTES_CEILING,
+        "allow path allocates {} bytes, ceiling {ALLOW_MEM_BYTES_CEILING}",
+        allow.mem_bytes
+    );
+    assert!(
+        allow.instructions <= ALLOW_INSTRUCTIONS_CEILING,
+        "allow path costs {} instructions, ceiling {ALLOW_INSTRUCTIONS_CEILING}",
+        allow.instructions
+    );
+    assert!(
+        deny.mem_bytes <= DENY_MEM_BYTES_CEILING,
+        "deny path allocates {} bytes, ceiling {DENY_MEM_BYTES_CEILING}",
+        deny.mem_bytes
+    );
+    assert!(
+        deny.instructions <= DENY_INSTRUCTIONS_CEILING,
+        "deny path costs {} instructions, ceiling {DENY_INSTRUCTIONS_CEILING}",
+        deny.instructions
+    );
+}
+
+/// Issue #594: the topics the contract actually publishes for `auth_checked`
+/// must equal the topics pinned in `tests/fixtures/auth-checked-vocabulary.json`.
+/// `tests/auth_checked_vocabulary.rs` already checks the fixture against the
+/// `Error` enum; this closes the other half by driving real decisions and
+/// comparing the emitted event, so a misspelled event name, outcome
+/// (`allowed` / `blocked`) or reason symbol fails here even though the calls
+/// themselves still succeed.
+#[test]
+fn emitted_auth_checked_topics_match_vocabulary_fixture() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/auth-checked-vocabulary.json"
+    ))
+    .expect("vocabulary fixture is valid JSON");
+    let fixture_topics = |symbol: &str| -> std::vec::Vec<std::string::String> {
+        fixture["outcomes"]
+            .as_array()
+            .expect("outcomes array")
+            .iter()
+            .find(|outcome| outcome["symbol"] == symbol)
+            .unwrap_or_else(|| panic!("fixture has no outcome for `{symbol}`"))["topics"]
+            .as_array()
+            .expect("topics array")
+            .iter()
+            .map(|topic| topic.as_str().expect("topic string").into())
+            .collect()
+    };
+    let emitted_topics = |env: &Env| -> std::vec::Vec<ScVal> {
+        let all = env.events().all();
+        let events: std::vec::Vec<_> = all
+            .events()
+            .iter()
+            .filter_map(|event| {
+                let xdr::ContractEventBody::V0(v0) = &event.body;
+                (v0.topics.first() == Some(&symbol_val("event_auth_checked")))
+                    .then(|| v0.topics.to_vec())
+            })
+            .collect();
+        assert_eq!(
+            events.len(),
+            1,
+            "exactly one auth_checked event per decision"
+        );
+        events.into_iter().next().unwrap()
+    };
+    let assert_matches = |env: &Env, symbol: &str| {
+        let expected: std::vec::Vec<ScVal> = fixture_topics(symbol)
+            .iter()
+            .map(|topic| symbol_val(topic))
+            .collect();
+        assert_eq!(
+            emitted_topics(env),
+            expected,
+            "emitted auth_checked topics for `{symbol}` drifted from the fixture"
+        );
+    };
+
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+    let recv = h.recv.clone();
+    let stranger = Address::generate(&h.env);
+    let other_asset = Address::generate(&h.env);
+
+    // No policy installed: default deny.
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "no_policy");
+
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 10;
+    h.install_policy(&policy);
+
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "allowed");
+
+    client.check_detailed(&h.asset, &recv, &11);
+    assert_matches(&h.env, "per_tx_cap_exceeded");
+
+    client.check_detailed(&h.asset, &stranger, &5);
+    assert_matches(&h.env, "recipient_not_allowed");
+
+    // A transfer on an asset outside the allowlist is an unknown contract;
+    // `asset_not_allowed` is the outcome for a listed asset that is paused.
+    client.check_detailed(&other_asset, &recv, &5);
+    assert_matches(&h.env, "unknown_contract");
+
+    policy.asset_caps = soroban_sdk::vec![
+        &h.env,
+        AssetCap {
+            asset: h.asset.clone(),
+            per_tx_cap: 0,
+            paused: true,
+        },
+    ];
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "asset_not_allowed");
+
+    policy.asset_caps = soroban_sdk::Vec::new(&h.env);
+    policy.paused = true;
+    h.install_policy(&policy);
+    client.check_detailed(&h.asset, &recv, &5);
+    assert_matches(&h.env, "paused");
+}
+
+#[test]
+fn heartbeat_freshness_boundaries_before_at_and_after_grace() {
+    let mut h = Harness::new();
+    h.set_time(1_000);
+    let mut p = h.base_policy();
+    p.dms_grace_secs = 60;
+    h.install_policy(&p);
+
+    // Before threshold: now - last_heartbeat = 59 <= 60 (fresh, allowed).
+    h.set_time(1_059);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_059, 1_119)));
+
+    // Exactly at threshold: now - last_heartbeat = 60 <= 60 (inclusive, allowed).
+    h.set_time(1_119);
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_119, 1_179)));
+
+    // After threshold: now - last_heartbeat = 61 > 60 (stale, blocked).
+    h.set_time(1_180);
+    h.heartbeat_expect_blocked(GuardError::HeartbeatExpired);
+}
+
+#[test]
+fn admin_rotation_through_guarded_self_call_is_blocked() {
+    let mut h = Harness::new();
+    let policy = h.base_policy();
+    h.install_policy(&policy);
+    let rogue_admin = Address::generate(&h.env);
+    let root = h.propose_admin_invocation(&rogue_admin);
+    let context = soroban_sdk::auth::Context::Contract(soroban_sdk::auth::ContractContext {
+        contract: h.guard.clone(),
+        fn_name: Symbol::new(&h.env, "propose_admin_rotation"),
+        args: (rogue_admin.clone(),).into_val(&h.env),
+    });
+
+    let result = h.invoke_check_auth_context(&root, context);
+    assert_eq!(result, Err(Ok(GuardError::SelfFunctionNotAllowed)));
+
+    let (_, pending) = h.stored_admins();
+    assert!(pending.is_none());
+}
+
+#[test]
+fn wrong_signer_address_aborts_before_policy_and_emits_no_events() {
+    let mut h = Harness::new();
+    let unrelated_key = SigningKey::from_bytes(&[99u8; 32]);
+    let recv = h.recv.clone();
+
+    let res = h.invoke_check_auth_transfer(&h.guard.clone(), &unrelated_key, &recv, 50);
+    assert_eq!(
+        res,
+        Err(Err(InvokeError::Abort)),
+        "authorization signed by an unrelated key must abort in ed25519_verify"
+    );
+    assert_eq!(
+        h.emitted_allowed_auth_count(),
+        0,
+        "wrong-signer abort must not emit auth_checked or leak key material"
+    );
+}
+
+// ── Issue #564: smallest supported rolling window ────────────────────────
+
+/// SPEC §8: an enabled global or per-recipient cap needs `window_secs >= 1`;
+/// zero is legal only while both are disabled.
+#[test]
+fn minimum_window_duration_is_one_second_when_a_cap_is_enabled() {
+    let h = Harness::new();
+    let client = PolicyEngineClient::new(&h.env, &h.guard);
+
+    for (window_cap, recipient_cap, window_secs, valid) in [
+        (0, 0, 0, true),
+        (50, 0, 0, false),
+        (50, 0, 1, true),
+        (0, 50, 0, false),
+        (0, 50, 1, true),
+    ] {
+        let mut p = h.base_policy();
+        p.window_cap = window_cap;
+        p.window_secs = window_secs;
+        p.recipient_window_caps = vec![
+            &h.env,
+            RecipientCap {
+                recipient: h.recv.clone(),
+                cap: recipient_cap,
+            },
+        ];
+        let expected = if valid {
+            ValidationOutcome::Valid
+        } else {
+            ValidationOutcome::Invalid(PolicyRuleId::WindowRequiresWidth)
+        };
+        assert_eq!(client.validate_policy(&p), expected);
+        assert_eq!(client.try_set_policy(&p).is_ok(), valid);
+    }
+}
+
+/// A one-second window still enforces its cap within a timestamp, and frees
+/// the whole budget at the next one — including at ledger timestamp 0.
+#[test]
+fn one_second_window_caps_same_timestamp_and_resets_at_next() {
+    for start in [0, 1_000] {
+        let mut h = Harness::new();
+        let recv = h.recv.clone();
+        let mut p = h.base_policy();
+        p.window_secs = 1;
+        p.window_cap = 50;
+        h.install_policy(&p);
+
+        h.set_time(start);
+        h.transfer(&recv, 30);
+        h.transfer(&recv, 20); // same timestamp: exactly at the cap
+        let reason = h.transfer_blocked_reason(&recv, 1);
+        assert!(
+            reason.contains("Error(Contract, #23)"),
+            "expected WindowCapExceeded, got: {reason}"
+        );
+        assert_eq!(h.stored_window().unwrap().total, 50);
+
+        h.set_time(start + 1);
+        h.transfer(&recv, 50);
+        let window = h.stored_window().unwrap();
+        assert_eq!((window.total, window.entries.len()), (50, 1));
+        assert_eq!(window.entries.get(0).unwrap().ts, start + 1);
+        h.transfer_expect_blocked(&recv, 1);
+    }
+}
+
+// ── Issue #565: recipient override after its entries expire ──────────────
+
+/// Record, expire, and repeat a transfer to a recipient with a cap override.
+/// The recipient ledger must free its budget on expiry without disturbing the
+/// global ledger, which still holds a later spend to someone else.
+#[test]
+fn recipient_override_budget_returns_after_expiry_independently_of_global() {
+    fn assert_totals(h: &Harness, recipient: &Address, global: i128, recipient_total: i128) {
+        let window = h.stored_window().expect("window persisted");
+        assert_eq!(window.total, global, "global total");
+        assert_eq!(window.recipients.len(), 1, "only the override is tracked");
+        let tracked = window.recipients.get(0).unwrap();
+        assert_eq!(&tracked.recipient, recipient);
+        assert_eq!(tracked.total, recipient_total, "recipient total");
+    }
+
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    let mut p = h.base_policy();
+    p.recipients = vec![&h.env, recv.clone(), other.clone()];
+    p.window_secs = 100;
+    p.window_cap = 120;
+    p.recipient_window_caps = vec![
+        &h.env,
+        RecipientCap {
+            recipient: recv.clone(),
+            cap: 50,
+        },
+    ];
+    h.install_policy(&p);
+
+    // Record: the override is exhausted while global headroom remains.
+    h.set_time(1_000);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 50, 50);
+    h.transfer_expect_blocked(&recv, 1);
+
+    // A recipient without an override only moves the global total.
+    h.set_time(1_050);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Last live second: still suppressed, and the denial changes nothing.
+    h.set_time(1_099);
+    h.transfer_expect_blocked(&recv, 1);
+    assert_totals(&h, &recv, 110, 50);
+
+    // Expire and repeat: the stale entry leaves both ledgers, so the full
+    // override is available again; the t=1_050 spend stays in the global one.
+    h.set_time(1_100);
+    h.transfer(&recv, 50);
+    assert_totals(&h, &recv, 110, 50);
+    h.transfer_expect_blocked(&recv, 1); // recipient cap; global has 10 left
+    h.transfer(&other, 10);
+    assert_totals(&h, &recv, 120, 50);
+
+    // The other recipient's first spend expires from the global ledger only.
+    h.set_time(1_150);
+    h.transfer_expect_blocked(&recv, 1);
+    h.transfer(&other, 60);
+    assert_totals(&h, &recv, 120, 50);
+}
+
+// ── Issue #566: one rolling window shared by every asset ─────────────────
+
+/// The worked example in SPEC §3.1 and `docs/concepts/spend-limits.md`:
+/// spending asset A consumes the rolling budget of asset B.
+#[test]
+fn multiple_assets_consume_one_shared_rolling_window() {
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let asset_a = h.asset.clone();
+    let asset_b = h.env.register(MockAsset, ());
+    MockAssetClient::new(&h.env, &asset_b).initialize(&h.guard, &1_000_000_000);
+    let mut p = h.base_policy();
+    p.assets = vec![&h.env, asset_a.clone(), asset_b.clone()];
+    p.per_tx_cap = 100;
+    p.window_cap = 100;
+    p.window_secs = 3_600;
+    // A per-asset override changes B's per-tx cap, not its window.
+    p.asset_caps = vec![
+        &h.env,
+        AssetCap {
+            asset: asset_b.clone(),
+            per_tx_cap: 80,
+            paused: false,
+        },
+    ];
+    h.install_policy(&p);
+    h.set_time(1_000);
+
+    h.transfer(&recv, 60); // asset A
+    assert_eq!(h.stored_window().unwrap().total, 60);
+
+    h.asset = asset_b; // signed transfers now target asset B
+    let reason = h.transfer_blocked_reason(&recv, 81);
+    assert!(
+        reason.contains("Error(Contract, #22)"),
+        "expected PerTxCapExceeded, got: {reason}"
+    );
+    let reason = h.transfer_blocked_reason(&recv, 60);
+    assert!(
+        reason.contains("Error(Contract, #23)"),
+        "expected WindowCapExceeded, got: {reason}"
+    );
+    h.transfer(&recv, 40); // exactly the shared remainder
+    assert_eq!(h.stored_window().unwrap().total, 100);
+
+    h.asset = asset_a; // exhausted for A too, not just for B
+    h.transfer_expect_blocked(&recv, 1);
+
+    h.set_time(4_600); // both spends expired: either asset may use the budget
+    h.transfer(&recv, 100);
+    assert_eq!(h.stored_window().unwrap().total, 100);
+}
+
+#[test]
+fn pause_and_resume_preserve_rolling_spend_history() {
+    // Issue #571: pause/resume does not clear accumulated spend. A `set_policy`
+    // edit preserves the rolling window and the dead-man clock (issue #289),
+    // and the dedicated pause()/resume() entry points flip the flag in place.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 10_000;
+    p.window_cap = 50;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 30); // window total 30
+
+    // Pause via admin set_policy (paused = true). The edit preserves the
+    // rolling window, so the 30 already spent remains counted.
+    let mut paused = p.clone();
+    paused.paused = true;
+    h.set_time(1_010);
+    h.env.mock_all_auths();
+    h.install_policy(&paused);
+
+    // While paused, even a small valid transfer is blocked.
+    h.set_time(1_500);
+    h.transfer_expect_blocked(&recv, 5);
+
+    // Resume via set_policy (paused = false). The window is still preserved:
+    // 30 + 20 == 50 is admitted, and the next transfer exceeds the cap.
+    let mut resumed = p.clone();
+    resumed.paused = false;
+    h.set_time(1_600);
+    h.env.mock_all_auths();
+    h.install_policy(&resumed);
+    h.transfer(&recv, 20);
+    assert!(h.emitted_allowed_auth());
+    h.transfer_expect_blocked(&recv, 10);
+}
+
+#[test]
+fn negative_and_zero_transfers_blocked_without_reducing_window() {
+    // Issue #573: zero/negative amounts are InvalidAmount at the host-routed
+    // auth path and cannot consume or reduce the rolling total.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 100;
+    p.window_cap = 100;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 40);
+
+    h.transfer_expect_blocked(&recv, 0);
+    h.transfer_expect_blocked(&recv, -1);
+    h.transfer_expect_blocked(&recv, i128::MIN);
+
+    // Full remaining headroom is still available: 40 + 60 == 100.
+    h.transfer(&recv, 60);
+    h.transfer_expect_blocked(&recv, 1);
+}
+
+#[test]
+fn long_inactive_interval_prunes_stale_entries_on_replay() {
+    // Issue #574: a long idle gap prunes the stale entry on the first transfer
+    // and the replay is admitted against a cheap, fresh ledger.
+    let mut h = Harness::new();
+    let recv = h.recv.clone();
+    let mut p = h.base_policy();
+    p.window_secs = 86_400;
+    p.window_cap = 100;
+    h.install_policy(&p);
+    h.set_time(1_000);
+    h.transfer(&recv, 60);
+
+    // 30 days later: the t=1000 entry is long expired.
+    h.set_time(1_000 + 30 * 86_400);
+    h.transfer(&recv, 60); // admitted only if the stale 60 was pruned
+    h.transfer_expect_blocked(&recv, 50); // 60 + 50 > 100
+}
+
+fn route_two_invocation(
+    h: &Harness,
+    router: &Address,
+    first_to: &Address,
+    first_amount: i128,
+    second_to: &Address,
+    second_amount: i128,
+) -> SorobanAuthorizedInvocation {
+    let first_sub = h.transfer_invocation(&h.guard, first_to, first_amount);
+    let second_sub = h.transfer_invocation(&h.guard, second_to, second_amount);
+    h.invocation_with_subs(
+        router,
+        "route_two",
+        std::vec![
+            h.guard.clone().into_val(&h.env),
+            h.asset.clone().into_val(&h.env),
+            first_to.clone().into_val(&h.env),
+            first_amount.into_val(&h.env),
+            second_to.clone().into_val(&h.env),
+            second_amount.into_val(&h.env),
+        ],
+        std::vec![first_sub, second_sub],
+    )
+}
+
+fn policy_allowing_route_two(h: &Harness, router: &Address) -> PolicyConfig {
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 80;
+    policy.window_cap = 100;
+    policy.protocols = vec![
+        &h.env,
+        ProtocolRule {
+            contract: router.clone(),
+            fns: Some(vec![&h.env, Symbol::new(&h.env, "route_two")]),
+            paused: false,
+        },
+    ];
+    policy
+}
+
+/// Issue #577: an authorization tree with an allowlisted outer protocol call
+/// and two permitted nested SAC transfer sub-invocations evaluates all three
+/// contexts independently, commits both transfers, and records the combined
+/// rolling-window spend.
+#[test]
+fn multi_sub_invocation_all_permitted_commits_all_transfers_and_window() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    let mut policy = policy_allowing_route_two(&h, &router);
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    policy.recipients = vec![&h.env, recv.clone(), other.clone()];
+    h.install_policy(&policy);
+    h.set_time(1_000);
+
+    let root = route_two_invocation(&h, &router, &recv, 40, &other, 30);
+    let entry = h.guard_entry(&root);
+    h.enforce(entry);
+    MockNestedRouterClient::new(&h.env, &router)
+        .route_two(&h.guard, &h.asset, &recv, &40, &other, &30);
+
+    assert_eq!(
+        h.emitted_allowed_auth_count(),
+        3,
+        "outer protocol call plus both nested SAC transfers must be evaluated"
+    );
+    assert_eq!(h.balance(&recv), 40);
+    assert_eq!(h.balance(&other), 30);
+    assert_eq!(h.status().window_remaining, Some(30));
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 70);
+}
+
+/// Issue #577: when an authorization tree mixes permitted and denied
+/// sub-invocations (first transfer permitted, second denied by allowlist or
+/// cumulative window cap), host-routed `__check_auth` rejects the batch and
+/// leaves zero partial guard state or token movement.
+#[test]
+fn multi_sub_invocation_mixed_permitted_and_denied_leaves_no_partial_state() {
+    let mut h = Harness::new();
+    let router = h.env.register(MockNestedRouter, ());
+    h.install_policy(&policy_allowing_route_two(&h, &router));
+    h.set_time(1_000);
+
+    let recv = h.recv.clone();
+    let other = h.other.clone();
+    h.transfer(&recv, 20);
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Case 1: first sub-invocation is permitted (recv, 40), second targets a
+    // non-allowlisted recipient (`other`, 10).
+    let allowlist_root = route_two_invocation(&h, &router, &recv, 40, &other, 10);
+    let allowlist_entry = h.guard_entry(&allowlist_root);
+    h.enforce(allowlist_entry);
+    let allowlist_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router)
+            .route_two(&h.guard, &h.asset, &recv, &40, &other, &10);
+    }));
+    let allowlist_log = panic_message(
+        allowlist_res
+            .expect_err("mixed allowlist sub-invocations must reject")
+            .as_ref(),
+    );
+    assert!(
+        allowlist_log.contains("recipient_not_allowed"),
+        "expected recipient_not_allowed in host log: {allowlist_log}"
+    );
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.balance(&other), 0);
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Case 2: first sub-invocation fits (recv, 40), second pushes the staged
+    // rolling total past the remaining 80 budget (20 + 40 + 50 = 110 > 100).
+    let cap_root = route_two_invocation(&h, &router, &recv, 40, &recv, 50);
+    let cap_entry = h.guard_entry(&cap_root);
+    h.enforce(cap_entry);
+    let cap_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockNestedRouterClient::new(&h.env, &router)
+            .route_two(&h.guard, &h.asset, &recv, &40, &recv, &50);
+    }));
+    let cap_log = panic_message(
+        cap_res
+            .expect_err("mixed window-cap sub-invocations must reject")
+            .as_ref(),
+    );
+    assert!(
+        cap_log.contains("window_cap_exceeded"),
+        "expected window_cap_exceeded in host log: {cap_log}"
+    );
+    assert_eq!(h.balance(&recv), 20);
+    assert_eq!(h.stored_window().map_or(0, |w| w.total), 20);
+    assert_eq!(h.status().window_remaining, Some(80));
+
+    // Follow-up transfer of 70 fits the uncommitted 80 headroom (20 + 70 = 90),
+    // proving neither rejected batch leaked its staged 40 into storage.
+    h.transfer(&recv, 70);
+    assert_eq!(h.balance(&recv), 90);
+    assert_eq!(h.status().window_remaining, Some(10));
+}
+
+/// Issue #580: full custom-account signer rotation scenario under strict
+/// enforcing auth (`Harness::new_enforced_auth`, no `mock_all_auths`). Verifies
+/// pre-rotation transfer, admin-signed rotation + fingerprint event, old signer
+/// rejection on both transfer and heartbeat without mutating window/DMS state,
+/// and immediate new-signer admission carrying over the existing budget and clock.
+#[test]
+fn signer_rotation_custom_account_enforced_boundary_scenario() {
+    let mut h = Harness::new_enforced_auth();
+    let recv = h.recv.clone();
+    let old_key = h.agent.clone();
+    let old_pk = old_key.verifying_key().to_bytes();
+
+    h.set_time(1_000);
+    let mut policy = h.base_policy();
+    policy.per_tx_cap = 80;
+    policy.window_cap = 100;
+    policy.dms_grace_secs = 60;
+    h.set_policy_enforcing(&policy);
+
+    let initial_heartbeat = h.status().last_heartbeat;
+    assert_eq!(initial_heartbeat, 1_000);
+
+    // Pre-rotation: old signer authorizes normally and consumes 30 of 100.
+    h.transfer(&recv, 30);
+    assert_eq!(h.balance(&recv), 30);
+    assert_eq!(h.status().window_remaining, Some(70));
+
+    // Admin rotates to a fresh Ed25519 key under enforcing admin auth.
+    let new_key = SigningKey::from_bytes(&[19u8; 32]);
+    let new_pk = new_key.verifying_key().to_bytes();
+    let new_pk_val = BytesN::from_array(&h.env, &new_pk);
+    let rotate_root = h.rotate_agent_key_invocation(&new_pk_val);
+    let rotate_entry = h.admin_entry(&rotate_root);
+    h.enforce(rotate_entry);
+    PolicyEngineClient::new(&h.env, &h.guard).rotate_agent_key(&new_pk_val);
+
+    let (old_fp, new_fp) = h.agent_rotated_fingerprints();
+    assert_eq!(old_fp, fingerprint(&old_pk));
+    assert_eq!(new_fp, fingerprint(&new_pk));
+
+    // Rotation leaves policy revision, rolling spend, and DMS clock untouched.
+    assert_eq!(h.status().policy_revision, 1);
+    assert_eq!(h.status().window_remaining, Some(70));
+    assert_eq!(h.status().last_heartbeat, initial_heartbeat);
+
+    // Rotation boundary: old signer is rejected on both transfer and heartbeat.
+    h.set_time(1_020);
+    let old_transfer_root = h.transfer_invocation(&h.guard, &recv, 10);
+    let old_transfer_entry = h.guard_entry_with(&old_key, &old_transfer_root);
+    h.enforce(old_transfer_entry);
+    let old_transfer_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        MockAssetClient::new(&h.env, &h.asset).transfer(&h.guard, &recv, &10);
+    }));
+    assert!(
+        old_transfer_res.is_err(),
+        "old signer must fail host auth on transfer immediately after rotation"
+    );
+
+    let old_hb_log = h.heartbeat_with_expect_blocked(&old_key);
+    assert_ne!(old_hb_log, "");
+    assert_eq!(h.balance(&recv), 30);
+    assert_eq!(h.status().window_remaining, Some(70));
+    assert_eq!(h.status().last_heartbeat, initial_heartbeat);
+
+    // New signer immediately passes both heartbeat and transfer within preserved budget.
+    h.agent = new_key;
+    h.heartbeat();
+    assert_eq!(last_heartbeat_payload(&h.env), Some((1_020, 1_080)));
+    assert_eq!(h.status().last_heartbeat, 1_020);
+
+    h.transfer(&recv, 25);
+    assert_eq!(h.balance(&recv), 55);
+    assert_eq!(h.status().window_remaining, Some(45));
+}
+
+fn build_combined_footprint_policy(env: &Env, per_list: usize) -> PolicyConfig {
+    let mut assets = soroban_sdk::Vec::new(env);
+    let mut asset_caps = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        let asset = Address::generate(env);
+        assets.push_back(asset.clone());
+        asset_caps.push_back(AssetCap {
+            asset,
+            per_tx_cap: 1_000,
+            paused: false,
+        });
+    }
+
+    let mut protocols = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        protocols.push_back(ProtocolRule {
+            contract: Address::generate(env),
+            fns: None,
+            paused: false,
+        });
+    }
+
+    let mut recipients = soroban_sdk::Vec::new(env);
+    let mut blocked_recipients = soroban_sdk::Vec::new(env);
+    let mut recipient_window_caps = soroban_sdk::Vec::new(env);
+    for _ in 0..per_list {
+        let recip = Address::generate(env);
+        recipients.push_back(recip.clone());
+        blocked_recipients.push_back(Address::generate(env));
+        recipient_window_caps.push_back(RecipientCap {
+            recipient: recip,
+            cap: 10_000,
+        });
+    }
+
+    PolicyConfig {
+        per_tx_cap: 1_000,
+        window_secs: 86_400,
+        window_cap: 10_000,
+        assets,
+        protocols,
+        recipients,
+        recipient_window_caps,
+        blocked_recipients,
+        asset_caps,
+        allow_any_recipient: false,
+        active_from: 0,
+        active_until: 0,
+        paused: false,
+        dms_grace_secs: 3_600,
+        protocol_calls_per_window: 100,
+    }
+}
+
+#[derive(Debug)]
+struct FootprintMeters {
+    instructions: i64,
+    mem_bytes: i64,
+    write_bytes: i32,
+    memory_read_entries: i32,
+    disk_read_entries: i32,
+    write_entries: i32,
+}
+
+fn invoke_transfer_auth_resources(
+    h: &mut Harness,
+    asset: &Address,
+    recipient: &Address,
+    amount: i128,
+) -> (Result<(), Result<GuardError, InvokeError>>, FootprintMeters) {
+    let guard = h.guard.clone();
+    let args_std = std::vec![
+        guard.clone().into_val(&h.env),
+        recipient.clone().into_val(&h.env),
+        amount.into_val(&h.env),
+    ];
+    let root = h.invocation(asset, "transfer", args_std);
+    let ctx = Context::Contract(ContractContext {
+        contract: asset.clone(),
+        fn_name: Symbol::new(&h.env, "transfer"),
+        args: vec![
+            &h.env,
+            guard.into_val(&h.env),
+            recipient.clone().into_val(&h.env),
+            amount.into_val(&h.env),
+        ],
+    });
+    let outcome = h.invoke_check_auth_context(&root, ctx);
+    let res = h
+        .env
+        .host()
+        .get_detailed_last_invocation_resources()
+        .expect("__check_auth invocation is metered")
+        .resources;
+    (
+        outcome,
+        FootprintMeters {
+            instructions: res.instructions,
+            mem_bytes: res.mem_bytes,
+            write_bytes: res.write_bytes,
+            memory_read_entries: res.memory_read_entries,
+            disk_read_entries: res.disk_read_entries,
+            write_entries: res.write_entries,
+        },
+    )
+}
+
+#[test]
+fn worst_case_policy_footprint_stays_within_soroban_limits() {
+    // Issue #556: measure and assert the maximum supported combined policy
+    // footprint in a host-routed `__check_auth` test.
+    //
+    // Each individual list is capped at 256 (`MAX_POLICY_ASSETS`,
+    // `MAX_POLICY_PROTOCOLS`, `MAX_RECIPIENT_ENTRIES`, `MAX_ASSET_CAP_ENTRIES`),
+    // which fits Soroban limits when 1-2 lists are full. However, filling all
+    // six lists simultaneously to 256 (1,536 entries) serializes to a
+    // 119,404-byte `ContractData` entry, exceeding Soroban's 65,536-byte
+    // persistent entry limit and the 100M CPU `set_policy` budget.
+    //
+    // At 128 entries per list across all 6 lists simultaneously (768 total
+    // entries), both `set_policy` (87.57M CPU, 60,528 write bytes) and
+    // host-routed `__check_auth` (~2.15M CPU) stay within Soroban limits.
+    const SOROBAN_CPU_LIMIT: i64 = 100_000_000;
+    const SOROBAN_MEM_LIMIT: i64 = 41_943_040; // 40 MiB
+    const SOROBAN_ENTRY_BYTES_LIMIT: i32 = 65_536; // 64 KiB
+    const MAX_COMBINED_ENTRIES_PER_LIST: usize = 128;
+
+    let mut h = Harness::new();
+    h.set_time(1_000);
+    let max_policy = build_combined_footprint_policy(&h.env, MAX_COMBINED_ENTRIES_PER_LIST);
+    let last_asset = max_policy.assets.last().expect("128 assets present");
+    let last_recip = max_policy
+        .recipients
+        .last()
+        .expect("128 recipients present");
+
+    h.install_policy(&max_policy);
+    let install_res = h
+        .env
+        .host()
+        .get_detailed_last_invocation_resources()
+        .expect("set_policy invocation is metered")
+        .resources;
+    std::println!(
+        "max_policy_footprint set_policy (N={MAX_COMBINED_ENTRIES_PER_LIST}): instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        install_res.instructions,
+        install_res.mem_bytes,
+        install_res.write_bytes,
+        install_res.memory_read_entries,
+        install_res.disk_read_entries,
+        install_res.write_entries,
+    );
+    assert_eq!(
+        PolicyEngineClient::new(&h.env, &h.guard).policy(),
+        Some(max_policy)
+    );
+
+    // Target the last asset and last recipient so every list scan reaches the end.
+    let (allow_outcome, allow_res) =
+        invoke_transfer_auth_resources(&mut h, &last_asset, &last_recip, 100);
+    assert_eq!(
+        allow_outcome,
+        Ok(()),
+        "maximum policy must admit valid transfer"
+    );
+
+    // Denied path: unlisted recipient sweeps full blocked_recipients and recipients.
+    let stranger = Address::generate(&h.env);
+    let (deny_outcome, deny_res) =
+        invoke_transfer_auth_resources(&mut h, &last_asset, &stranger, 100);
+    assert_eq!(
+        deny_outcome,
+        Err(Ok(GuardError::RecipientNotAllowed)),
+        "unlisted recipient must be denied under maximum policy"
+    );
+
+    std::println!(
+        "max_policy_footprint set_policy: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        install_res.instructions,
+        install_res.mem_bytes,
+        install_res.write_bytes,
+        install_res.memory_read_entries,
+        install_res.disk_read_entries,
+        install_res.write_entries,
+    );
+    std::println!(
+        "max_policy_footprint check_auth_allow: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        allow_res.instructions,
+        allow_res.mem_bytes,
+        allow_res.write_bytes,
+        allow_res.memory_read_entries,
+        allow_res.disk_read_entries,
+        allow_res.write_entries,
+    );
+    std::println!(
+        "max_policy_footprint check_auth_deny: instructions={} mem_bytes={} write_bytes={} mem_read_entries={} disk_read_entries={} write_entries={}",
+        deny_res.instructions,
+        deny_res.mem_bytes,
+        deny_res.write_bytes,
+        deny_res.memory_read_entries,
+        deny_res.disk_read_entries,
+        deny_res.write_entries,
+    );
+
+    assert!(
+        install_res.instructions <= SOROBAN_CPU_LIMIT
+            && install_res.mem_bytes <= SOROBAN_MEM_LIMIT
+            && install_res.write_bytes <= SOROBAN_ENTRY_BYTES_LIMIT,
+        "set_policy at maximum supported combined footprint exceeded Soroban limits: {install_res:?}"
+    );
+    assert!(
+        allow_res.instructions <= SOROBAN_CPU_LIMIT && allow_res.mem_bytes <= SOROBAN_MEM_LIMIT,
+        "__check_auth allow at maximum supported combined footprint exceeded Soroban limits: {allow_res:?}"
+    );
+    assert!(
+        deny_res.instructions <= SOROBAN_CPU_LIMIT && deny_res.mem_bytes <= SOROBAN_MEM_LIMIT,
+        "__check_auth deny at maximum supported combined footprint exceeded Soroban limits: {deny_res:?}"
+    );
 }

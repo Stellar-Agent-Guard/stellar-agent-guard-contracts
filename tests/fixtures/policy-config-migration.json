@@ -1,0 +1,18 @@
+{
+  "description": "Compatibility fixture showing how an older PolicyConfig JSON (missing newer fields such as protocol_calls_per_window, asset_caps, recipient_window_caps, and blocked_recipients) is handled when fields are added.",
+  "absent_field_behavior": "reject",
+  "rationale": "PolicyConfig is a Soroban contracttype struct and policy.schema.json lists all fields in required. Absent fields are rejected rather than silently defaulted so operators explicitly choose safe values during policy updates.",
+  "legacy_policy": {
+    "active_from": 0,
+    "active_until": 0,
+    "allow_any_recipient": false,
+    "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "dms_grace_secs": 60,
+    "paused": false,
+    "per_tx_cap": "1000",
+    "protocols": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+    "window_cap": "150",
+    "window_secs": 60
+  }
+}

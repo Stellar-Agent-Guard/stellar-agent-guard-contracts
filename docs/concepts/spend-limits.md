@@ -43,7 +43,7 @@ A fixed 86,400-second bucket (reset-at-midnight style) is a **different guarante
 
 ### How it works
 
-- Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity).
+- Entries are append-ordered by unix ledger time (`env.ledger().timestamp()`, 1s granularity). Sortedness (oldest-first, non-decreasing `ts`) is a named invariant checked in tests and debug builds only, so release builds pay no hot-path cost.
 - On every evaluation: while `entries[0].ts + window_secs <= now`, pop from the front and subtract from `total`. Evaluation is lazy — no cron, no background writes; the O(expired) pruning cost amortizes over accesses.
 - A new spend coalesces into the trailing entry when it shares the same second (`entries.last().ts == now`), so dense bursts in one second stay one entry.
 - **Boundedness backstop:** `MAX_WINDOW_ENTRIES = 8192`. If a write would exceed it, the two oldest entries are merged into one whose `ts` is the **newer** of the two and whose `amount` is the sum. Merging forward over-counts (the older amount then expires later than it truly should), which can only make enforcement stricter than policy — it can never admit spend that policy would reject.
@@ -62,7 +62,15 @@ The window is genuinely rolling — the transfer at `t=70` succeeds because the 
 
 ### Invariant
 
-For every authorization decision, `total` after any admission equals the sum of `entries[i].amount` over entries with `ts + window_secs > now`, and a new asset transfer is admitted only if that running total plus the transfer amount ≤ `window_cap`.
+Entries are sorted oldest-first by non-decreasing `ts`, every entry amount is `> 0`, cached `total` equals the sum of entry amounts, and for every authorization decision, `total` after any admission equals the sum of `entries[i].amount` over entries with `ts + window_secs > now`. A new asset transfer is admitted only if that running total plus the transfer amount ≤ `window_cap`.
+
+### Negative, zero, and malformed amounts
+
+Amounts `<= 0` are blocked with `InvalidAmount`. An amount argument that cannot be decoded as `i128` is blocked as `UnknownContract` (default deny). No malformed amount is ever admitted, and no malformed amount can reduce or consume an existing rolling total. Persisted non-positive entries are dropped when the ledger is loaded.
+
+### Pause and resume
+
+Pause is an admin `pause()` or `set_policy` update with `paused: true`; resume is `resume()` or `set_policy` with `paused: false`. Both preserve the rolling window and the dead-man-switch clock (issues #289 and #290). Therefore pausing and resuming keep accumulated spend history, and the cap still binds after resume; only a first install (including after `revoke_policy`) or an explicit `reset_window()` starts a fresh window. See the [Incident Playbook](../incident-playbook.md).
 
 ## Window accounting with per-asset caps
 
@@ -72,6 +80,22 @@ A SAC transfer is admitted only if both of the following hold:
 
 1. The transfer amount is ≤ the asset's *effective* per-tx cap (the per-asset override if present, otherwise the global `per_tx_cap`).
 2. The running window total plus the transfer amount is ≤ `window_cap` (when `window_cap > 0`).
+
+### Example: two assets, one budget
+
+```
+Policy: assets = [A, B], per_tx_cap = 100, asset_caps = { B: 80 },
+        window_cap = 100, window_secs = 3600
+
+t=1000: transfer 60 of A  → Allowed (shared total: 60)
+t=1000: transfer 81 of B  → Blocked, per_tx_cap_exceeded (81 > 80)
+t=1000: transfer 60 of B  → Blocked, window_cap_exceeded (60 + 60 = 120 > 100)
+t=1000: transfer 40 of B  → Allowed (shared total: 100)
+t=1000: transfer 1 of A   → Blocked, window_cap_exceeded (100 + 1 = 101 > 100)
+t=4600: transfer 100 of A → Allowed (both earlier spends expired)
+```
+
+B is blocked at 60 even though no B has been spent yet. The total adds raw token amounts with no price or decimals conversion, so one unit of A and one unit of B count the same. For independent budgets, use a separate guard account per asset.
 
 The window total is therefore shared across assets, while the per-tx admission threshold is per-asset. Full per-asset windows are out of scope for this change and would be a separate feature if demanded.
 
@@ -86,7 +110,21 @@ The window total is therefore shared across assets, while the per-tx admission t
 
 When `asset_caps` is set, the effective per-tx cap for an asset is its override if present, otherwise the global `per_tx_cap`. A per-asset override of `0` disables the per-tx cap for that asset only.
 
-If `window_cap > 0`, then `window_secs` must also be > 0 (validated by `set_policy`).
+### Minimum window duration
+
+The smallest supported `window_secs` is **1** whenever `window_cap > 0` or any `recipient_window_caps` entry is positive. `set_policy` rejects `0` in that case with `InvalidConfig` (`validate_policy` reports `WindowRequiresWidth`), and `policy.schema.json` applies the same minimum. `window_secs: 0` is legal only while every spend window is disabled, so it can never turn an enabled cap into an unlimited one.
+
+A one-second window is a per-ledger-timestamp budget: transfers sharing a timestamp share the cap, and the full cap is available again at the next second.
+
+```
+Policy: window_cap = 50, window_secs = 1
+
+t=1000: transfer 50 → Allowed (total: 50)
+t=1000: transfer 1  → Blocked (50 + 1 = 51 > 50)
+t=1001: transfer 50 → Allowed (1000 + 1 <= 1001, so the first entry expired)
+```
+
+`protocol_calls_per_window` is not part of this validation rule. With `window_secs: 0`, counted protocol calls never expire, so that limit becomes a lifetime limit until the window is cleared: stricter than a rolling limit, never unlimited. Set `window_secs` to at least 1 when using it.
 
 ## Validation
 
@@ -105,7 +143,9 @@ Policy validation (`set_policy` → SPEC §8) is O(N) in the total number of lis
 | `recipients` + `blocked_recipients` | `MAX_RECIPIENT_ENTRIES` each | 256 each |
 | `asset_caps` | `MAX_ASSET_CAP_ENTRIES` | 256 |
 
-A maximum-bounds policy (all four lists at their limit, all caps set) validates with a predictable instruction count. The `benches/policy_deserialization.rs` benchmark measures this cost at minimum, typical, and maximum bounds and documents the result. Run it with:
+A maximum-bounds policy (all lists at their individual 256-entry `MAX_*` limits) validates in `set_policy`, **but filling all six lists simultaneously to 256 entries (1,536 total entries) produces a 119,404-byte persistent `ContractData` entry that exceeds Soroban's 65,536-byte ledger-entry size limit and 100M CPU `set_policy` budget.**
+
+The **supported combined maximum** when populating all six lists simultaneously (`assets`, `protocols`, `recipients`, `blocked_recipients`, `recipient_window_caps`, and `asset_caps`) is **128 entries per list (768 total entries)**, which stays within Soroban's per-transaction limits (`set_policy`: ~87.6M CPU instructions and ~60.5 KiB write bytes; host-routed `__check_auth`: ~2.15M CPU instructions), asserted by `worst_case_policy_footprint_stays_within_soroban_limits` in `src/integration_tests.rs`. Individual lists may still use up to 256 entries when the other lists are smaller or empty (e.g., 256 `recipients` + 256 `blocked_recipients` for the §6.2 worst-case decision-path bound). If a deployment approaches any list or combined footprint limit, split the policy across multiple guard accounts (for example, one guard per asset class or workflow) or simplify the rule set (for example, using `allow_any_recipient: true` with a smaller `blocked_recipients` list instead of enumerating hundreds of allowed recipients). The `benches/policy_deserialization.rs` benchmark measures `set_policy` cost at minimum, typical, and maximum bounds and documents the result. Run it with:
 
 ```
 cargo run --manifest-path benches/Cargo.toml --bin policy_deserialization

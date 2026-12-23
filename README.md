@@ -63,14 +63,15 @@ in the [migration guide](docs/operations/migration-guide.md).)
 This is the mechanism the rest of the Soroban spend-guard ecosystem is converging on,
 not a niche choice:
 
-- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) ("the spending-policy
-  contract that was missing for x402 agents on Stellar") and
-  [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts)
-  (automated budgets / spending limits) enforce limits around specific apps and payment
-  rails, not at account-authorization time.
+- [SpendGuard](https://github.com/deegalabs/stellar-402-spendguard) — "the spending-policy
+  contract that was missing for x402 agents on Stellar" — enforces limits around a specific
+  payment rail, not at account-authorization time. *(as of 2026-11-19)*
+- [stellarspend-contracts](https://github.com/stellarspend/stellarspend-contracts) —
+  automated budgets / spending limits — likewise enforces limits around specific apps, not
+  at account-authorization time. *(as of 2026-11-19)*
 - [AgentGuard](https://github.com/Cowrie-Labs/agentguard) is a policy contract agents
   call into — a guard the agent must choose to route through, rather than the host
-  intercepting every authorization.
+  intercepting every authorization. *(as of 2026-11-19)*
 - [Watchdog](https://github.com/leticarolina/watchdog) holds funds in a vault contract
   the agent never directly owns — custodial by design, with a one-time deposit step.
   Its own README names the smart-account model as the unbuilt future direction:
@@ -78,6 +79,13 @@ not a niche choice:
   > custom Soroban account contract (`__check_auth`), so the wallet itself won't sign a
   > transaction unless Watchdog's rules pass, no deposit step required, funds never leave
   > the agent's own custody."
+  >
+  > — Watchdog README, quoted as of 2026-11-19.
+
+All links in this comparison were checked on 2026-11-19: every cited repository and this
+repo's GitBook site resolved (HTTP 200). Comparative statements reflect each project's
+public documentation as of that date, and are not endorsements; later changes to those
+projects are not tracked here.
 
 Stellar Agent Guard **is** that model, built and proven: `__check_auth` enforcement,
 non-custodial, no proxy wrappers, tested end-to-end on testnet.
@@ -157,10 +165,10 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 299 tests, isolated (no network)
+cargo test                                      # 351 tests, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 299 passed; 0 failed
+#   summed across every test binary: 351 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -177,7 +185,7 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `299` above is a claim CI checks, so it cannot rot silently here:
+The `301` above is a claim CI checks, so it cannot rot silently here:
 `scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
 they differ from the `N tests` number stated in this README. When you add or remove
 tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
@@ -236,8 +244,10 @@ dead-man-switch clock** ([issue #289](https://github.com/Stellar-Agent-Guard/ste
 pausing, tightening, or widening a policy does not hand the agent a fresh budget or a
 fresh grace period. Only a *first* install (no policy stored, including an install after
 `revoke_policy`) seeds an empty window and arms the dead-man-switch clock at install time
-(a fresh policy gets full grace). To zero the window explicitly, call
-[`reset_window`](#reset_window) below. The `PolicyConfig` fields:
+(a fresh policy gets full grace). Pause and resume follow the same rule: `pause()`/`resume()`
+or `set_policy` with `paused: true|false` keep accumulated spend counted (see
+[`docs/incident-playbook.md`](docs/incident-playbook.md)). To zero the window explicitly,
+call [`reset_window`](#reset_window) below. The `PolicyConfig` fields:
 
 > ⚠️ **Caps are not continuous across every policy change.** An ordinary edit keeps the
 > ledger, so the cap keeps binding against the same accumulated spend — but two admin-attested
@@ -259,11 +269,11 @@ Tooling can validate this CLI JSON shape against the checked-in
 |---|---|---|
 | `per_tx_cap` | `i128` | per asset-transfer call cap; `0` = disabled |
 | `asset_caps` | `Vec<AssetCap>` | optional per-asset `per_tx_cap` overrides (asset + cap); unlisted assets fall back to the global `per_tx_cap` |
-| `window_secs` | `u64` | rolling window width in seconds (default 86_400) |
+| `window_secs` | `u64` | rolling window width in seconds (default 86_400); minimum `1` when `window_cap` or a recipient cap is enabled |
 | `window_cap` | `i128` | rolling cap within `window_secs` (shared across all assets in `assets`); `0` = disabled |
 | `assets` | `Vec<Address>` | SAC token contracts whose transfers get parsed and enforced |
 | `protocols` | `Vec<ProtocolRule>` | allowlisted non-asset contracts (`contract` + optional `fns: Option<Vec<Symbol>>`); **this authorizes the contract's whole function body — it can move funds beyond `per_tx_cap`/`window_cap`** ([SPEC §2.2](SPEC.md#22-what-a-protocol-allowlist-entry-actually-authorizes-issue-322)) |
-| `recipients` | `Vec<Address>` | allowed SAC transfer destinations |
+| `recipients` | `Vec<Address>` | allowed SAC transfer destinations (account or contract addresses; sending to an allowlisted contract hands value to that contract's logic — see [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing)) |
 | `recipient_window_caps` | `Vec<RecipientCap>` | per-recipient rolling-window cap overrides; recipients not listed use the global `window_cap` |
 | `blocked_recipients` | `Vec<Address>` | denied SAC transfer destinations; checked before the allowlist and `allow_any_recipient` |
 | `allow_any_recipient` | `bool` | escape hatch: skip the recipient allowlist (caps still apply) |
@@ -644,6 +654,21 @@ Note the deployed account now reads `heartbeat_expired: true` — the 60s DMS gr
 after the Phase-1 fixture runs, exactly as the design specifies: a silent account freezes
 itself with zero transactions.
 
+### `window_consumption` (read)
+```rust
+pub fn window_consumption(env: Env) -> WindowConsumption
+```
+No auth. Returns the live rolling-window consumption — `{ total, entries }`
+— so an operator or dashboard can answer "how much of the allowance is left?" without a
+`check()` simulation ([issue #348](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/348)).
+The ledger is loaded and pruned at the current ledger timestamp, so `total` is the sum of
+non-expired global spend entries and `entries` counts those live entries (same-second spends
+coalesce, so it is an entry count, not a transaction count). With no policy
+installed the read returns `{"total":"0","entries":0}` — it never traps.
+Per-recipient override headroom stays recipient-targeted; use `check_detailed`
+for that. Like every persistent read, a submitted (non-simulated) call may extend TTLs and
+incur rent (SPEC §9.5).
+
 ### `check` — Preflight / simulate a transfer (read, permissionless)
 ```rust
 pub fn check(env: Env, asset: Address, to: Address, amount: i128) -> CheckResult
@@ -1016,7 +1041,10 @@ Because the ledger holds at most one entry per second, accounting is exact for a
 exact for a sparse spender but falls back to the conservative merge once spending sustains
 1 Hz for 8192 s, and that merge can only make enforcement stricter, never looser (SPEC §3.1).
 Each successful admission that triggers the merge emits `event_window_merged` with the ledger
-kind, retained timestamp, and merged spend amount or protocol call count (SPEC §9).
+kind, retained timestamp, and merged spend amount or protocol call count (SPEC §9). Entries are
+kept sorted oldest-first (a named invariant checked in tests/debug builds only), only positive
+amounts are admitted (zero/negative/malformed amounts are blocked and never reduce the total),
+and a long idle gap is pruned lazily on the next transfer (see `tests/fixtures/index.json`).
 See [Storage rent and TTL cost model](docs/rent-and-ttl.md) for approximate XLM costs,
 who pays extension rent, and the underfunded-expiry failure mode.
 
@@ -1168,13 +1196,13 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-299 tests (unit + integration) cover the policy decision engine — including the regression
+351 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **299 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
