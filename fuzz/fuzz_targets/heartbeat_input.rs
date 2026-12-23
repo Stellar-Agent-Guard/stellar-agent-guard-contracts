@@ -197,9 +197,9 @@ fn self_context(env: &Env, guard: &Address, fn_name: &str) -> Context {
     })
 }
 
-fn transfer_context(env: &Env, asset: &Address, amount: i128) -> Context {
+fn transfer_context(env: &Env, asset: &Address, guard: &Address, amount: i128) -> Context {
     let mut args: Vec<Val> = Vec::new(env);
-    args.push_back(Address::generate(env).into_val(env)); // from
+    args.push_back(guard.clone().into_val(env)); // from: the guarded account
     args.push_back(Address::generate(env).into_val(env)); // to
     args.push_back(amount.into_val(env));
     Context::Contract(ContractContext {
@@ -247,7 +247,7 @@ fn build_contexts(env: &Env, plan: &Plan, guard: &Address, asset: &Address) -> V
             Shape::HeartbeatWithTwoArgs => heartbeat_context(env, guard, 2),
             Shape::SelfLock => self_context(env, guard, "self_lock"),
             Shape::OtherSelfFunction => self_context(env, guard, "set_policy"),
-            Shape::ValidTransfer => transfer_context(env, asset, 1),
+            Shape::ValidTransfer => transfer_context(env, asset, guard, 1),
             Shape::MalformedTransfer => malformed_transfer_context(env, asset),
             Shape::MalformedTransferFrom => malformed_transfer_from_context(env, asset),
             Shape::UnknownContract => Context::Contract(ContractContext {

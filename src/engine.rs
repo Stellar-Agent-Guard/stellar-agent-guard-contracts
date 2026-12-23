@@ -652,7 +652,8 @@ fn decide_inner(
         trace_gate!(trace, DecisionGate::Paused);
         trace_gate!(trace, DecisionGate::ActiveWindow);
         trace_gate!(trace, DecisionGate::Classified);
-        let call = parse_call_with_symbols(env, self_addr, &ctx, cfg, &fn_transfer, &fn_transfer_from);
+        let call =
+            parse_call_with_symbols(env, self_addr, &ctx, cfg, &fn_transfer, &fn_transfer_from);
         let ctx_decision = match call {
             ParsedCall::SelfCall { fname } => {
                 // SPEC §6.1: the fixed self-call allowlist. `self_lock` is a
