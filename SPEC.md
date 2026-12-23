@@ -640,6 +640,7 @@ exactly 2 entries, keys sorted:
 
 JSON accepted by the CLI (`per_tx_cap`/`window_cap` quoted because they are `i128`):
 
+<!-- policy-json: valid -->
 ```json
 {
   "active_from": 0, "active_until": 0, "allow_any_recipient": false,
@@ -649,6 +650,8 @@ JSON accepted by the CLI (`per_tx_cap`/`window_cap` quoted because they are `i12
   "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
   "protocols": [], "recipient_window_caps": [],
   "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+  "protocol_calls_per_window": 0,
+  "window_cap": "150", "window_secs": 60
 }
 ```
 

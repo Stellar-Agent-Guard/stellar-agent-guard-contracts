@@ -477,7 +477,9 @@ For the full detailed walkthrough, see [`docs/contributing.md`](docs/contributin
 
 `PolicyConfig` changes must update `policy.schema.json` and its conformance test in the same
 PR. The Rust contract remains authoritative; the schema is the tooling/editor fast-feedback
-layer and must not silently diverge.
+layer and must not silently diverge. Policy JSON shown in Markdown is checked against the
+schema too; label each example as described in
+[Policy JSON examples](docs/contributing.md#policy-json-examples).
 
 1. **One commit per logical unit.** A bug fix, a feature, a doc change, a test
    change — each is its own commit. Do **not** batch unrelated fixes into one
@@ -554,6 +556,7 @@ tools/
   agent-tx/          # Sign+submit helper for the custom-account address. See agent-tx/README.md for install, usage, secret handling, and what it is for.
 tests/fixtures/      # Real testnet evidence (tx hashes, contract IDs, events)
 tests/decision_table.rs  # Drift gate: SPEC §4 ↔ decision-table.json ↔ engine
+tests/policy_docs.rs     # Labeled policy JSON in the docs ↔ policy.schema.json
 decision-table.json  # Machine-readable source of truth for the SPEC §4 table
 rust-toolchain.toml  # Pinned toolchain: reproducible WASM hashes (issue #67)
 SPEC.md              # Architecture specification (mechanism is settled)

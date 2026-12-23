@@ -83,6 +83,9 @@ This policy:
 
 ### 2b. Install the policy with `set_policy`
 
+The same policy as CLI JSON (`i128` caps are strings):
+
+<!-- policy-json: valid -->
 ```bash
 stellar contract invoke \
   --id $CONTRACT_ID \
@@ -90,7 +93,12 @@ stellar contract invoke \
   --source guard_admin \
   --send=yes \
   -- set_policy \
-  --config '{ "per_tx_cap": "1000000000", "window_secs": 86400, ... }'
+  --config '{
+    "per_tx_cap": "1000000000", "window_secs": 86400, "window_cap": "10000000000",
+    "assets": ["<XLM_SAC_ID>"], "protocols": [], "recipients": ["<TREASURY_G>"],
+    "recipient_window_caps": [], "blocked_recipients": [], "asset_caps": [],
+    "allow_any_recipient": false, "active_from": 0, "active_until": 0,
+    "paused": false, "dms_grace_secs": 86400, "protocol_calls_per_window": 0 }'
 ```
 
 **What happens inside `set_policy`:**
