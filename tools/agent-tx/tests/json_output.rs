@@ -12,6 +12,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
+use stellar_xdr::{
+    AccountEntry, AccountEntryExt, AccountId, Int128Parts, LedgerEntryData, Limits, PublicKey,
+    ScMap, ScMapEntry, ScSymbol, ScVal, SequenceNumber, String32, Thresholds, Uint256, VecM,
+    WriteXdr,
+};
 
 /// The binary under test, built by cargo before this test target runs.
 const BIN: &str = env!("CARGO_BIN_EXE_agent-tx");
@@ -23,6 +28,14 @@ const VALID_RECIPIENT: &str = "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJ
 /// records the `method` of each one, so a test can assert both what the binary
 /// was told and what it did with it.
 fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+    stub_rpc_by_method(move |_| result.clone())
+}
+
+/// [`stub_rpc`] for the subcommands that make more than one kind of request:
+/// `answer` maps each request's `method` to its `result`.
+fn stub_rpc_by_method(
+    answer: impl Fn(&str) -> Value + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
     let url = format!("http://{}", listener.local_addr().expect("local addr"));
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -50,14 +63,16 @@ fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
             }
             let mut body = vec![0u8; content_length];
+            let mut method = String::new();
             if header_reader.read_exact(&mut body).is_ok() {
-                let method = serde_json::from_slice::<Value>(&body)
+                method = serde_json::from_slice::<Value>(&body)
                     .ok()
                     .and_then(|value| value["method"].as_str().map(str::to_string))
                     .unwrap_or_default();
-                served.lock().expect("record lock").push(method);
+                served.lock().expect("record lock").push(method.clone());
             }
-            let payload = json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string();
+            let payload =
+                json!({ "jsonrpc": "2.0", "id": 1, "result": answer(&method) }).to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
                  {}\r\nConnection: close\r\n\r\n{payload}",
@@ -220,5 +235,293 @@ fn the_registry_subcommands_refuse_the_flag_rather_than_ignoring_it() {
             .expect("stdout is UTF-8")
             .is_empty(),
         "a rejected flag prints nothing to stdout"
+    );
+}
+
+/// Run `agent-tx` with `args` against the stub; `secret` signs the run.
+fn run_cli(url: &str, args: &[&str], secret: Option<&str>) -> (String, String, Option<i32>) {
+    let mut command = Command::new(BIN);
+    command
+        .args(args)
+        .args(["--guard", VALID_GUARD, "--rpc-url", url])
+        .args(["--network-passphrase", "Test SDF Network ; September 2015"])
+        .env_remove("AGENT_SECRET");
+    if let Some(secret) = secret {
+        command.env("AGENT_SECRET", secret);
+    }
+    let output = command.output().expect("agent-tx runs");
+    (
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+        output.status.code(),
+    )
+}
+
+// ── `status`: the contract's full snapshot (issue #687) ──────────────────
+
+/// A `status()` simulation result: the contract struct as the `ScVal` map the
+/// host returns.
+fn status_result(fields: &[(&str, ScVal)]) -> Value {
+    let mut entries: Vec<ScMapEntry> = fields
+        .iter()
+        .map(|(name, val)| ScMapEntry {
+            key: ScVal::Symbol(ScSymbol((*name).try_into().expect("symbol"))),
+            val: val.clone(),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    let map = ScVal::Map(Some(ScMap(entries.try_into().expect("entry count"))));
+    json!({
+        "minResourceFee": "100",
+        "results": [{ "auth": [], "xdr": map.to_xdr_base64(Limits::none()).expect("encodes") }]
+    })
+}
+
+fn full_status(window_remaining: ScVal, heartbeat_expires_at: ScVal) -> Vec<(&'static str, ScVal)> {
+    vec![
+        ("has_policy", ScVal::Bool(true)),
+        ("policy_revision", ScVal::U64(3)),
+        ("admin_frozen", ScVal::Bool(false)),
+        ("heartbeat_expired", ScVal::Bool(false)),
+        ("last_heartbeat", ScVal::U64(1_788_855_212)),
+        ("now", ScVal::U64(1_788_855_300)),
+        ("paused", ScVal::Bool(true)),
+        ("window_remaining", window_remaining),
+        ("outside_active_window", ScVal::Bool(true)),
+        ("dms_grace_secs", ScVal::U64(3600)),
+        ("heartbeat_expires_at", heartbeat_expires_at),
+    ]
+}
+
+fn i128_val(n: i128) -> ScVal {
+    ScVal::I128(Int128Parts {
+        hi: (n >> 64) as i64,
+        lo: n as u64,
+    })
+}
+
+#[test]
+fn status_prints_the_contracts_full_eleven_field_snapshot() {
+    for json_flag in [false, true] {
+        let fields = full_status(i128_val(500), ScVal::U64(1_788_858_812));
+        let (url, requests) = stub_rpc(status_result(&fields));
+        let args: &[&str] = if json_flag {
+            &["status", "--json"]
+        } else {
+            &["status"]
+        };
+        let (stdout, stderr, code) = run_cli(&url, args, None);
+
+        assert_eq!(code, Some(0), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(
+            value,
+            json!({
+                "has_policy": true,
+                "policy_revision": 3,
+                "admin_frozen": false,
+                "heartbeat_expired": false,
+                "last_heartbeat": 1_788_855_212,
+                "now": 1_788_855_300,
+                "paused": true,
+                "window_remaining": 500,
+                "outside_active_window": true,
+                "dms_grace_secs": 3600,
+                "heartbeat_expires_at": 1_788_858_812,
+            })
+        );
+        assert!(stderr.is_empty(), "nothing to warn about: {stderr}");
+        assert_eq!(
+            requests.lock().expect("record lock").clone(),
+            vec!["simulateTransaction".to_string()],
+            "one read-only simulation of the contract's own `status()`"
+        );
+    }
+}
+
+#[test]
+fn status_keeps_absent_options_as_null_and_oversized_headroom_exact() {
+    let (url, _) = stub_rpc(status_result(&full_status(ScVal::Void, ScVal::Void)));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value.as_object().expect("object").len(), 11, "{value}");
+    assert!(value["window_remaining"].is_null(), "{value}");
+    assert!(value["heartbeat_expires_at"].is_null(), "{value}");
+
+    let (url, _) = stub_rpc(status_result(&full_status(
+        i128_val(i128::MAX),
+        ScVal::Void,
+    )));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["window_remaining"], i128::MAX.to_string());
+}
+
+#[test]
+fn status_names_the_fields_an_older_deployment_cannot_report() {
+    let mut fields = full_status(i128_val(500), ScVal::Void);
+    fields.retain(|(name, _)| *name != "policy_revision" && *name != "paused");
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert!(value.get("paused").is_none(), "never invented: {value}");
+    assert!(
+        stderr.contains("does not report: policy_revision, paused"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn status_fails_when_the_contract_read_fails() {
+    let (url, _) = stub_rpc(json!({ "error": "HostError: Error(Storage, MissingValue)" }));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "no snapshot to print: {stdout}");
+    assert!(stderr.contains("Error(Storage, MissingValue)"), "{stderr}");
+}
+
+// ── Live soroban-rpc failures and `--expect-blocked` (issues #688, #689) ──
+
+/// A throwaway seed used across this tool's tests; it controls no real guard.
+const VALID_SECRET: &str = "SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4";
+const BLOCKED_LIVE: &str = include_str!("fixtures/sim-blocked-live.json");
+const REJECTED_LIVE: &str = include_str!("fixtures/sim-rejected-live.json");
+const TRANSFER: [&str; 7] = [
+    "transfer",
+    "--token",
+    VALID_TOKEN,
+    "--to",
+    VALID_RECIPIENT,
+    "--amount",
+    "10",
+];
+
+fn result_fixture(text: &str) -> Value {
+    serde_json::from_str(text).expect("fixture is JSON")
+}
+
+/// An RPC serving the reads a signed run makes before it simulates.
+fn signing_rpc(simulation: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+    let account = LedgerEntryData::Account(AccountEntry {
+        account_id: AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0; 32]))),
+        balance: 1,
+        seq_num: SequenceNumber(1),
+        num_sub_entries: 0,
+        inflation_dest: None,
+        flags: 0,
+        home_domain: String32::default(),
+        thresholds: Thresholds([1, 0, 0, 0]),
+        signers: VecM::default(),
+        ext: AccountEntryExt::V0,
+    })
+    .to_xdr_base64(Limits::none())
+    .expect("encodes");
+    stub_rpc_by_method(move |method| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account }] }),
+        "getLatestLedger" => json!({ "sequence": 4_566_285 }),
+        "simulateTransaction" => simulation.clone(),
+        _ => json!({}),
+    })
+}
+
+#[test]
+fn a_live_policy_block_reports_its_reason_and_satisfies_expect_blocked() {
+    for (expect_blocked, expected_code) in [(false, 1), (true, 0)] {
+        let (url, requests) = signing_rpc(result_fixture(BLOCKED_LIVE));
+        let mut args = TRANSFER.to_vec();
+        args.push("--json");
+        if expect_blocked {
+            args.push("--expect-blocked");
+        }
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+
+        assert_eq!(code, Some(expected_code), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["outcome"], "blocked");
+        assert_eq!(value["reason"], "heartbeat_expired");
+        assert!(
+            stderr.contains("topics=(event_auth_checked, blocked, heartbeat_expired)"),
+            "{stderr}"
+        );
+        assert!(
+            !requests
+                .lock()
+                .expect("record lock")
+                .contains(&"sendTransaction".to_string()),
+            "a blocked run submits nothing"
+        );
+    }
+}
+
+#[test]
+fn expect_blocked_rejects_everything_that_is_not_a_policy_block() {
+    // An authentication failure that never reached the policy, a response whose
+    // events are garbage, and a fee-level rejection.
+    for (simulation, reason) in [
+        (result_fixture(REJECTED_LIVE), "unknown"),
+        (
+            json!({ "error": "HostError: Error(Auth, InvalidAction)", "events": ["garbage"] }),
+            "unknown",
+        ),
+        (
+            json!({ "error": "tx_insufficient_fee", "events": [] }),
+            "tx_insufficient_fee",
+        ),
+    ] {
+        let (url, _) = signing_rpc(simulation);
+        let mut args = TRANSFER.to_vec();
+        args.extend(["--json", "--expect-blocked"]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+        assert_eq!(code, Some(1), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["reason"], reason, "{stderr}");
+    }
+}
+
+#[test]
+fn expect_blocked_fails_without_submitting_when_the_policy_admits() {
+    let mut preflight = TRANSFER.to_vec();
+    preflight[0] = "preflight";
+    for command in [TRANSFER.to_vec(), preflight] {
+        let (url, requests) = signing_rpc(json!({ "minResourceFee": "100" }));
+        let mut args = command;
+        args.extend(["--json", "--expect-blocked"]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+
+        assert_eq!(code, Some(1), "{}: {stderr}", args[0]);
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["outcome"], "failed", "{value}");
+        assert_eq!(value["reason"], "expect_block_unmet", "{value}");
+        assert!(!requests
+            .lock()
+            .expect("record lock")
+            .contains(&"sendTransaction".to_string()));
+    }
+}
+
+#[test]
+fn check_decodes_the_live_shape_and_survives_malformed_events() {
+    let (url, _) = stub_rpc(result_fixture(BLOCKED_LIVE));
+    let (stdout, _, code) = run_check(&url, false);
+    assert_eq!(code, Some(0));
+    // Not `__check_auth`, the last topic of the first event in the list.
+    assert!(
+        stdout.starts_with(
+            "result: blocked\nreason: heartbeat_expired\ndiagnostic_reason: heartbeat_expired\n\
+             message: HostError: Error(Auth, InvalidAction)"
+        ),
+        "{stdout}"
+    );
+
+    let (url, _) = stub_rpc(json!({ "error": "HostError", "events": [{ "xdr": "garbage" }] }));
+    let (stdout, stderr, code) = run_check(&url, false);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "result: blocked\nreason: unknown\nmessage: HostError\n"
     );
 }
