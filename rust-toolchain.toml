@@ -29,6 +29,12 @@
 # commit, and re-record the resulting hash when you cut the release (the
 # `release` workflow writes it into `provenance.txt` automatically).
 
+# Nightly policy: the fuzz jobs need a nightly compiler for cargo-fuzz, but
+# nightly moves. `.github/workflows/ci.yml` and `.github/workflows/fuzz.yml`
+# pin the same dated toolchain (`nightly-2026-12-01`) and the fuzz cache key
+# includes the installed rustc version, so changing the date invalidates the
+# cache. Bump both workflow pins together. Do not use bare `nightly` there.
+
 [toolchain]
 channel = "1.99.0"
 profile = "minimal"
