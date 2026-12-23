@@ -12,7 +12,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
-use stellar_xdr::{Int128Parts, Limits, ScMap, ScMapEntry, ScSymbol, ScVal, WriteXdr};
+use stellar_xdr::{
+    AccountEntry, AccountEntryExt, AccountId, Int128Parts, LedgerEntryData, Limits, PublicKey,
+    ScMap, ScMapEntry, ScSymbol, ScVal, SequenceNumber, String32, Thresholds, Uint256, VecM,
+    WriteXdr,
+};
 
 /// The binary under test, built by cargo before this test target runs.
 const BIN: &str = env!("CARGO_BIN_EXE_agent-tx");
@@ -24,6 +28,14 @@ const VALID_RECIPIENT: &str = "GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJ
 /// records the `method` of each one, so a test can assert both what the binary
 /// was told and what it did with it.
 fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+    stub_rpc_by_method(move |_| result.clone())
+}
+
+/// [`stub_rpc`] for the subcommands that make more than one kind of request:
+/// `answer` maps each request's `method` to its `result`.
+fn stub_rpc_by_method(
+    answer: impl Fn(&str) -> Value + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
     let url = format!("http://{}", listener.local_addr().expect("local addr"));
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -51,14 +63,16 @@ fn stub_rpc(result: Value) -> (String, Arc<Mutex<Vec<String>>>) {
                 }
             }
             let mut body = vec![0u8; content_length];
+            let mut method = String::new();
             if header_reader.read_exact(&mut body).is_ok() {
-                let method = serde_json::from_slice::<Value>(&body)
+                method = serde_json::from_slice::<Value>(&body)
                     .ok()
                     .and_then(|value| value["method"].as_str().map(str::to_string))
                     .unwrap_or_default();
-                served.lock().expect("record lock").push(method);
+                served.lock().expect("record lock").push(method.clone());
             }
-            let payload = json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string();
+            let payload =
+                json!({ "jsonrpc": "2.0", "id": 1, "result": answer(&method) }).to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
                  {}\r\nConnection: close\r\n\r\n{payload}",
@@ -362,4 +376,125 @@ fn status_fails_when_the_contract_read_fails() {
     assert_eq!(code, Some(1));
     assert!(stdout.is_empty(), "no snapshot to print: {stdout}");
     assert!(stderr.contains("Error(Storage, MissingValue)"), "{stderr}");
+}
+
+// ── Live soroban-rpc failures and `--expect-blocked` (issues #688, #689) ──
+
+/// A throwaway seed used across this tool's tests; it controls no real guard.
+const VALID_SECRET: &str = "SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4";
+const BLOCKED_LIVE: &str = include_str!("fixtures/sim-blocked-live.json");
+const REJECTED_LIVE: &str = include_str!("fixtures/sim-rejected-live.json");
+const TRANSFER: [&str; 7] = [
+    "transfer",
+    "--token",
+    VALID_TOKEN,
+    "--to",
+    VALID_RECIPIENT,
+    "--amount",
+    "10",
+];
+
+fn result_fixture(text: &str) -> Value {
+    serde_json::from_str(text).expect("fixture is JSON")
+}
+
+/// An RPC serving the reads a signed run makes before it simulates.
+fn signing_rpc(simulation: Value) -> (String, Arc<Mutex<Vec<String>>>) {
+    let account = LedgerEntryData::Account(AccountEntry {
+        account_id: AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0; 32]))),
+        balance: 1,
+        seq_num: SequenceNumber(1),
+        num_sub_entries: 0,
+        inflation_dest: None,
+        flags: 0,
+        home_domain: String32::default(),
+        thresholds: Thresholds([1, 0, 0, 0]),
+        signers: VecM::default(),
+        ext: AccountEntryExt::V0,
+    })
+    .to_xdr_base64(Limits::none())
+    .expect("encodes");
+    stub_rpc_by_method(move |method| match method {
+        "getLedgerEntries" => json!({ "entries": [{ "xdr": account }] }),
+        "getLatestLedger" => json!({ "sequence": 4_566_285 }),
+        "simulateTransaction" => simulation.clone(),
+        _ => json!({}),
+    })
+}
+
+#[test]
+fn a_live_policy_block_reports_its_reason_and_satisfies_expect_blocked() {
+    for (expect_blocked, expected_code) in [(false, 1), (true, 0)] {
+        let (url, requests) = signing_rpc(result_fixture(BLOCKED_LIVE));
+        let mut args = TRANSFER.to_vec();
+        args.push("--json");
+        if expect_blocked {
+            args.push("--expect-blocked");
+        }
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+
+        assert_eq!(code, Some(expected_code), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["outcome"], "blocked");
+        assert_eq!(value["reason"], "heartbeat_expired");
+        assert!(
+            stderr.contains("topics=(event_auth_checked, blocked, heartbeat_expired)"),
+            "{stderr}"
+        );
+        assert!(
+            !requests
+                .lock()
+                .expect("record lock")
+                .contains(&"sendTransaction".to_string()),
+            "a blocked run submits nothing"
+        );
+    }
+}
+
+#[test]
+fn expect_blocked_rejects_everything_that_is_not_a_policy_block() {
+    // An authentication failure that never reached the policy, a response whose
+    // events are garbage, and a fee-level rejection.
+    for (simulation, reason) in [
+        (result_fixture(REJECTED_LIVE), "unknown"),
+        (
+            json!({ "error": "HostError: Error(Auth, InvalidAction)", "events": ["garbage"] }),
+            "unknown",
+        ),
+        (
+            json!({ "error": "tx_insufficient_fee", "events": [] }),
+            "tx_insufficient_fee",
+        ),
+    ] {
+        let (url, _) = signing_rpc(simulation);
+        let mut args = TRANSFER.to_vec();
+        args.extend(["--json", "--expect-blocked"]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+        assert_eq!(code, Some(1), "{stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+        assert_eq!(value["reason"], reason, "{stderr}");
+    }
+}
+
+#[test]
+fn check_decodes_the_live_shape_and_survives_malformed_events() {
+    let (url, _) = stub_rpc(result_fixture(BLOCKED_LIVE));
+    let (stdout, _, code) = run_check(&url, false);
+    assert_eq!(code, Some(0));
+    // Not `__check_auth`, the last topic of the first event in the list.
+    assert!(
+        stdout.starts_with(
+            "result: blocked\nreason: heartbeat_expired\ndiagnostic_reason: heartbeat_expired\n\
+             message: HostError: Error(Auth, InvalidAction)"
+        ),
+        "{stdout}"
+    );
+
+    let (url, _) = stub_rpc(json!({ "error": "HostError", "events": [{ "xdr": "garbage" }] }));
+    let (stdout, stderr, code) = run_check(&url, false);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "result: blocked\nreason: unknown\nmessage: HostError\n"
+    );
 }

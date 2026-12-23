@@ -152,9 +152,15 @@ On a `blocked` run `agent-tx` reports the best reason available, in this order:
    [`tests/fixtures/auth-checked-vocabulary.json`](../../tests/fixtures/auth-checked-vocabulary.json)),
    which is what the enforced `preflight` / `transfer` / `heartbeat` paths
    return from `__check_auth`;
-2. the `auth_checked: <symbol>` tail of the simulation message;
-3. the RPC error code the failure arrived with (for example `simulation`);
-4. `unknown` — the response carried no symbol at all.
+2. the symbol in the simulation error message: the same event as the host's
+   event log prints it, or an `auth_checked: <symbol>` tail;
+3. the RPC error code the failure arrived with (for example `simulation`), or
+   an error string that is itself a symbol (`tx_insufficient_fee`);
+4. `unknown` — the response carried no readable symbol at all.
+
+Both response shapes are read: soroban-rpc's `result.error` string with
+top-level `result.events`, and the legacy `error` object with nested
+`error.data.events`. An event that does not decode is skipped, never fatal.
 
 On a `failed` run the symbol names the failure itself:
 
@@ -328,8 +334,10 @@ agent-tx check --guard C... --asset C... --to G... --amount 1100
 
 Output shows:
 - `result`: `allowed` or `blocked`
-- If blocked: `reason` (the RPC's error code), plus `diagnostic_reason` decoded
-  from the diagnostic events when they are present
+- If blocked: `reason` (the RPC's error code or, for soroban-rpc's string errors,
+  the decoded symbol — `unknown` when there is none), plus `diagnostic_reason`
+  when a guard `auth_checked` block is among the diagnostic events, and the
+  `message` of a string error
 - If allowed: `estimated_fee_stroops` (RPC's `minResourceFee`)
 
 Example (blocked by per-tx cap):
@@ -403,7 +411,7 @@ simulate through the live
 example, with the repository fixture policy's `per_tx_cap: 1000`:
 
 ```text
-BLOCKED (pre-broadcast, enforced simulation):
+BLOCKED (pre-broadcast, guard auth_checked):
   message: auth_checked: per_tx_cap_exceeded
   diagnostic events:
   event [C...] topics=(event_auth_checked, blocked, per_tx_cap_exceeded) data=...
@@ -419,16 +427,6 @@ mapping, with a verbatim live capture, is
 [`docs/functions/check-auth.md`](../../docs/functions/check-auth.md#what-an-operator-sees-when-this-rejects-issue-425)
 and the reason vocabulary is
 [`docs/reason-glossary.md`](../../docs/reason-glossary.md).
-
-> Known reporting gap, verified live (documented in the check-auth section above,
-> not fixed here): the block report parses the JSON-RPC *error-object* shape
-> (`error.code` / `error.message` / `error.data.events`) while soroban-rpc returns
-> a simulation failure as `result.error` (a string) with diagnostics in
-> `result.events`. Against the current deployment the header and
-> `broadcast: no` print but the `message:` / `diagnostic events:` lines above do
-> not. The exit code is unaffected, so `1` still means "the enforced simulation
-> blocked this call" — decode the reason from your own `simulateTransaction`
-> response if you need the symbol from a script.
 
 An admitted signed simulation prints `RESULT: ALLOWED (preflight only)`, the
 estimated fee in stroops, and `broadcast: no`. The fee estimate is the RPC's

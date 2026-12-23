@@ -446,7 +446,7 @@ read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
   --amount 1100
-# BLOCKED (pre-broadcast, enforced simulation)
+# BLOCKED (pre-broadcast, guard auth_checked)
 # diagnostic event: auth_checked, blocked, per_tx_cap_exceeded
 # broadcast: no
 ```

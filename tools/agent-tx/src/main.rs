@@ -653,8 +653,13 @@ fn print_events(events: &serde_json::Value, reporter: &Reporter) {
         return;
     };
     for ev in arr {
-        if let Some(b64) = ev["xdr"].as_str().or_else(|| ev.as_str()) {
-            let de: DiagnosticEvent = xdr(b64);
+        if event_base64(ev).is_some() {
+            // The failure path must survive a malformed event: name it and
+            // keep reporting instead of panicking mid-report.
+            let Some(de) = decode_event(ev) else {
+                reporter.line(format_args!("  event <undecodable XDR>"));
+                continue;
+            };
             let contract = match &de.event.contract_id {
                 Some(ContractId(Hash(id))) => contract_strkey(id),
                 None => "host".into(),
@@ -807,56 +812,75 @@ fn reason_symbol(token: &str) -> Option<String> {
     Some(token.to_string())
 }
 
-/// The reason symbol behind a `simulateTransaction` error, best source first:
-/// the guard's own `event_auth_checked` topic triplet
-/// (`event_auth_checked, blocked, <symbol>`), then the `auth_checked: <symbol>`
-/// tail of the message, then the RPC error code, then `unknown` — so a
-/// `blocked` verdict always carries a `reason` an agent can switch on.
-fn sim_reason(err: &serde_json::Value) -> String {
-    if let Some(events) = err["data"]["events"].as_array() {
-        for event in events {
-            let Some(encoded) = event["xdr"].as_str().or_else(|| event.as_str()) else {
-                continue;
-            };
-            // Decode without panicking: this runs on the failure path, where a
-            // malformed event must not turn a blocked run into a crash.
-            let Ok(event) = DiagnosticEvent::from_xdr_base64(encoded, Limits::none()) else {
-                continue;
-            };
-            let ContractEventBody::V0(body) = &event.event.body;
-            let topic_symbol = |index: usize| match body.topics.get(index) {
-                Some(ScVal::Symbol(symbol)) => Some(symbol.to_string()),
-                _ => None,
-            };
-            // Only the guard's own rejection carries a policy reason; any other
-            // contract's trailing symbol topic (a token event, say) does not.
-            let is_block = topic_symbol(0).as_deref() == Some("event_auth_checked")
-                && topic_symbol(1).as_deref() == Some("blocked");
-            if is_block {
-                if let Some(reason) = body
-                    .topics
-                    .last()
-                    .and_then(|topic| match topic {
-                        ScVal::Symbol(symbol) => Some(symbol.to_string()),
-                        _ => None,
-                    })
-                    .and_then(|reason| reason_symbol(&reason))
-                {
-                    return reason;
-                }
-            }
+/// The base64 `DiagnosticEvent` XDR of one entry of a simulation's events: the
+/// bare string soroban-rpc returns, or the `{ "xdr": … }` wrapper.
+fn event_base64(event: &serde_json::Value) -> Option<&str> {
+    event["xdr"].as_str().or_else(|| event.as_str())
+}
+
+/// Decode one simulation event without panicking: this runs on the failure
+/// path, where a malformed event must not turn a blocked run into a crash.
+fn decode_event(event: &serde_json::Value) -> Option<DiagnosticEvent> {
+    DiagnosticEvent::from_xdr_base64(event_base64(event)?, Limits::none()).ok()
+}
+
+/// The topics of a guard rejection — `(event_auth_checked, blocked, …)` — or
+/// `None` for every other event. Any other contract's trailing symbol topic (a
+/// token event, the host's `fn_call … __check_auth`) is not a policy reason.
+fn auth_checked_block_topics(event: &DiagnosticEvent) -> Option<&[ScVal]> {
+    let ContractEventBody::V0(body) = &event.event.body;
+    let is_symbol = |topic: &ScVal, expected: &str| matches!(topic, ScVal::Symbol(symbol) if symbol.0.as_slice() == expected.as_bytes());
+    match body.topics.as_slice() {
+        topics @ [name, outcome, ..]
+            if is_symbol(name, "event_auth_checked") && is_symbol(outcome, "blocked") =>
+        {
+            Some(topics)
         }
+        _ => None,
     }
-    if let Some(message) = err["message"].as_str() {
-        if let Some((_, tail)) = message.rsplit_once("auth_checked:") {
-            if let Some(reason) = reason_symbol(tail) {
-                return reason;
-            }
-        }
-    }
-    err["code"]
-        .as_str()
-        .and_then(reason_symbol)
+}
+
+/// The reason symbol of the first guard rejection among a simulation's
+/// diagnostic events, in either response shape (see [`simulation_events`]).
+fn event_block_reason(simulation: &serde_json::Value) -> Option<String> {
+    simulation_events(simulation)?
+        .iter()
+        .filter_map(decode_event)
+        .find_map(|event| match auth_checked_block_topics(&event)?.last()? {
+            ScVal::Symbol(symbol) => reason_symbol(&symbol.to_string()),
+            _ => None,
+        })
+}
+
+/// The reason symbol spelled out in a simulation error message: the guard
+/// event as the host's event log renders it
+/// (`topics:[event_auth_checked, blocked, <symbol>]`), or an
+/// `auth_checked: <symbol>` tail.
+fn message_block_reason(message: &str) -> Option<String> {
+    let logged = message
+        .split_once("[event_auth_checked, blocked, ")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .and_then(|(topic, _)| reason_symbol(topic));
+    logged.or_else(|| {
+        let (_, tail) = message.rsplit_once("auth_checked:")?;
+        reason_symbol(tail.lines().next()?)
+    })
+}
+
+/// The reason symbol behind a failed `simulateTransaction` response, best
+/// source first: the guard's own `event_auth_checked` topic triplet, then the
+/// symbol in the error message, then the RPC error code (or an error string
+/// that is itself a symbol, such as `tx_insufficient_fee`), then `unknown` — so
+/// a `blocked` verdict always carries a `reason` an agent can switch on.
+///
+/// Takes the whole response, not its `error`: soroban-rpc sends `error` as a
+/// string with the diagnostics beside it in `events`, while the legacy shape
+/// nests them in `error.data.events` (issue #689).
+fn sim_reason(simulation: &serde_json::Value) -> String {
+    let error = &simulation["error"];
+    event_block_reason(simulation)
+        .or_else(|| message_block_reason(&simulation_error_message(simulation)?))
+        .or_else(|| reason_symbol(error["code"].as_str().or_else(|| error.as_str())?))
         .unwrap_or_else(|| "unknown".to_string())
 }
 
@@ -865,9 +889,10 @@ fn sim_reason(err: &serde_json::Value) -> String {
 /// `check`, `preflight` and `run` so the object means the same thing on every
 /// path that can produce one.
 fn simulation_report(sim: &serde_json::Value) -> RunReport {
-    match sim.get("error") {
-        Some(err) => RunReport::blocked(sim_reason(err)),
-        None => RunReport::allowed(),
+    if simulation_error_message(sim).is_some() {
+        RunReport::blocked(sim_reason(sim))
+    } else {
+        RunReport::allowed()
     }
 }
 
@@ -887,37 +912,25 @@ fn simulation_error_message(simulation: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// The diagnostic events of a simulation response: soroban-rpc's top-level
+/// `events`, or the legacy `error.data.events` when those are absent or empty.
 fn simulation_events(simulation: &serde_json::Value) -> Option<&Vec<serde_json::Value>> {
-    simulation["events"]
-        .as_array()
+    let top_level = simulation["events"].as_array();
+    top_level
+        .filter(|events| !events.is_empty())
         .or_else(|| simulation["error"]["data"]["events"].as_array())
+        .or(top_level)
 }
 
 fn is_guard_auth_checked_block(simulation: &serde_json::Value, guard: &ScAddress) -> bool {
-    let Some(events) = simulation_events(simulation) else {
+    let ScAddress::Contract(guard_id) = guard else {
         return false;
     };
-    events.iter().any(|event| {
-        let Some(b64) = event["xdr"].as_str().or_else(|| event.as_str()) else {
-            return false;
-        };
-        let Ok(decoded) = DiagnosticEvent::from_xdr_base64(b64, Limits::none()) else {
-            return false;
-        };
-        let contract_matches = match guard {
-            ScAddress::Contract(id) => decoded.event.contract_id.as_ref() == Some(id),
-            _ => false,
-        };
-        if !contract_matches {
-            return false;
-        }
-        let ContractEventBody::V0(body) = &decoded.event.body;
-        let has_topic = |expected: &str| {
-            body.topics.iter().any(|topic| {
-                matches!(topic, ScVal::Symbol(symbol) if symbol.0.as_slice() == expected.as_bytes())
-            })
-        };
-        has_topic("event_auth_checked") && has_topic("blocked")
+    simulation_events(simulation).is_some_and(|events| {
+        events.iter().filter_map(decode_event).any(|event| {
+            event.event.contract_id.as_ref() == Some(guard_id)
+                && auth_checked_block_topics(&event).is_some()
+        })
     })
 }
 
@@ -4150,6 +4163,89 @@ mod tests {
         }
     }
 
+    // ── soroban-rpc response shapes and exit codes (issues #687–#689) ─────
+
+    /// A `simulateTransaction` result recorded in `tests/fixtures/`.
+    fn fixture(name: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        let text = std::fs::read_to_string(&path).expect("fixture is readable");
+        serde_json::from_str(&text).expect("fixture is JSON")
+    }
+
+    #[test]
+    fn sim_reason_reads_the_live_soroban_rpc_shape() {
+        let guard: ScAddress = VALID_GUARD.parse().unwrap();
+        let live = fixture("sim-blocked-live.json");
+        assert_eq!(sim_reason(&live), "heartbeat_expired");
+        assert!(is_guard_auth_checked_block(&live, &guard));
+
+        // The events alone carry it, whatever the error string says …
+        let mut events_only = live.clone();
+        events_only["error"] = "HostError: Error(Auth, InvalidAction)".into();
+        assert_eq!(sim_reason(&events_only), "heartbeat_expired");
+
+        // … and so does the event log inside the error string, when the
+        // events are missing, empty or undecodable.
+        for events in [
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!(["not base64 XDR", 7, { "xdr": "AAAA" }]),
+        ] {
+            let mut message_only = live.clone();
+            message_only["events"] = events;
+            assert_eq!(sim_reason(&message_only), "heartbeat_expired");
+            // The symbol is for display; only a decoded guard event proves a
+            // policy block to `--expect-blocked`.
+            assert!(!is_guard_auth_checked_block(&message_only, &guard));
+        }
+    }
+
+    #[test]
+    fn sim_reason_reads_the_legacy_nested_shape() {
+        let nested = serde_json::json!({
+            "error": { "code": "simulation", "data": { "events": [blocked_event("paused")] } }
+        });
+        assert_eq!(sim_reason(&nested), "paused");
+
+        // An empty top-level list must not hide the nested events.
+        let mut both = nested;
+        both["events"] = serde_json::json!([]);
+        assert_eq!(sim_reason(&both), "paused");
+    }
+
+    #[test]
+    fn sim_reason_falls_back_without_a_guard_event() {
+        // Host events end in symbol topics too (`fn_call … __check_auth`);
+        // none of them is a policy reason.
+        assert_eq!(sim_reason(&fixture("sim-rejected-live.json")), "unknown");
+        assert_eq!(
+            sim_reason(&serde_json::json!({ "error": "auth_checked: paused\n\nEvent log" })),
+            "paused"
+        );
+        assert_eq!(
+            sim_reason(&serde_json::json!({ "error": "tx_insufficient_fee" })),
+            "tx_insufficient_fee"
+        );
+        for malformed in [
+            serde_json::json!({ "error": "HostError: Error(Auth, InvalidAction)" }),
+            serde_json::json!({ "error": "[event_auth_checked, blocked, " }),
+            serde_json::json!({ "error": "auth_checked:" }),
+            serde_json::json!({ "error": "", "events": "not an array" }),
+            serde_json::json!({ "error": 7, "events": [null, {}, "%%%"] }),
+            serde_json::json!({ "error": {}, "events": {} }),
+        ] {
+            assert_eq!(sim_reason(&malformed), "unknown", "{malformed}");
+        }
+    }
+
+    #[test]
+    fn a_null_simulation_error_is_an_admission() {
+        let sim = serde_json::json!({ "error": null, "minResourceFee": "1" });
+        assert_eq!(simulation_report(&sim).outcome, "allowed");
+    }
+
     #[test]
     fn scval_json_renders_128_bit_integers_beyond_64_bits_as_strings() {
         let i128_val = |n: i128| {
@@ -5324,29 +5420,19 @@ fn cmd_check(
     // submitting commands use.
     let report = reporter.complete(simulation_report(&sim), None);
 
-    if let Some(err) = sim.get("error") {
-        let reason = err["code"]
+    if let Some(message) = simulation_error_message(&sim) {
+        // The RPC's own error code when it sent one; soroban-rpc's string
+        // errors have none, so those report the decoded reason symbol.
+        let reason = sim["error"]["code"]
             .as_str()
-            .or_else(|| err.as_str())
-            .unwrap_or("unknown");
+            .map_or_else(|| sim_reason(&sim), str::to_string);
         reporter.line(format_args!("result: blocked"));
         reporter.line(format_args!("reason: {reason}"));
-        if let Some(events) = simulation_events(&sim) {
-            for ev in events {
-                if let Some(b64) = ev["xdr"].as_str() {
-                    let de: DiagnosticEvent = xdr(b64);
-                    let ContractEventBody::V0(v0) = &de.event.body;
-                    if v0.topics.len() >= 2 {
-                        // Extract the reason from the event topics
-                        if let ScVal::Symbol(reason) = &v0.topics[v0.topics.len() - 1] {
-                            // Convert ScSymbol to string for display
-                            let reason_str = String::from_utf8_lossy(&reason.0);
-                            reporter.line(format_args!("diagnostic_reason: {}", reason_str));
-                            break;
-                        }
-                    }
-                }
-            }
+        if let Some(reason) = event_block_reason(&sim) {
+            reporter.line(format_args!("diagnostic_reason: {reason}"));
+        }
+        if sim["error"].is_string() {
+            reporter.line(format_args!("message: {message}"));
         }
     } else {
         reporter.line(format_args!("result: allowed"));
