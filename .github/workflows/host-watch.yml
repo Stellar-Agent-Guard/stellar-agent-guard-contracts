@@ -151,7 +151,7 @@ jobs:
             --network futurenet \
             --auto-sign \
             -- set_policy \
-            --config '{"per_tx_cap":0,"window_secs":0,"window_cap":0,"assets":[],"protocols":[],"recipients":[],"allow_any_recipient":false,"active_from":0,"active_until":0,"paused":false,"dms_grace_secs":0}'
+            --config '{"per_tx_cap":0,"window_secs":0,"window_cap":0,"assets":[],"protocols":[],"recipients":[],"recipient_window_caps":[],"blocked_recipients":[],"asset_caps":[],"allow_any_recipient":false,"active_from":0,"active_until":0,"paused":false,"dms_grace_secs":0,"protocol_calls_per_window":0}'
 
           # The helper signs the account's own Soroban authorization entry. The
           # heartbeat therefore exercises the live host's context, payload
@@ -168,15 +168,25 @@ jobs:
 
           # Read/invoke smoke: these are unauthenticated contract simulations,
           # so they remain safe to repeat after every Futurenet reset.
-          stellar contract invoke \
+          # `--asset` takes a SAC contract address (C...), not the source
+          # G-account. With an empty asset allowlist the expected verdict is a
+          # deterministic unknown_contract block; assert it so a regression in
+          # the check path fails this job instead of passing silently.
+          sac_asset="CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"
+          check_output="$(stellar contract invoke \
             --contract-id "$guard" \
             --source-account host-watch \
             --network futurenet \
             --auto-sign \
             -- check \
-            --asset "$source_address" \
+            --asset "$sac_asset" \
             --to "$source_address" \
-            --amount 1
+            --amount 1)"
+          echo "$check_output"
+          if ! jq -e '.Blocked == "unknown_contract"' <<<"$check_output" >/dev/null; then
+            echo "Expected check to return {\"Blocked\":\"unknown_contract\"} for unlisted SAC asset $sac_asset; got: $check_output" >&2
+            exit 1
+          fi
           stellar contract invoke \
             --contract-id "$guard" \
             --source-account host-watch \
