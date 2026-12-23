@@ -56,7 +56,7 @@ jobs:
       - name: Run dependency risk report (non-blocking)
         run: |
           set +e
-          cargo deny check > "$RUNNER_TEMP/deny-report.txt" 2>&1
+          cargo deny check --locked > "$RUNNER_TEMP/deny-report.txt" 2>&1
           status=$?
           echo "cargo-deny exit status: $status (recorded, never failing this run)"
           exit 0

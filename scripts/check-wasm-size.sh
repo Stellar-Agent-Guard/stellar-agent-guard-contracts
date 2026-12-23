@@ -6,7 +6,7 @@
 # which WASM sections consume the budget. The budget lives in
 # scripts/wasm-size-budget.txt and is measured against the artifact produced by
 # the repository's real release build:
-#   cargo build --release --target wasm32v1-none
+#   cargo build --release --locked --target wasm32v1-none
 #
 # Usage:
 #   ./scripts/check-wasm-size.sh [--wasm PATH] [--budget PATH]
@@ -48,7 +48,7 @@ done
 
 if [[ ! -f "$WASM_PATH" ]]; then
     echo "ERROR: WASM artifact not found: $WASM_PATH" >&2
-    echo "Build it first with: cargo build --release --target wasm32v1-none" >&2
+    echo "Build it first with: cargo build --release --locked --target wasm32v1-none" >&2
     exit 2
 fi
 

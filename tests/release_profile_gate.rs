@@ -4,11 +4,11 @@
 //! release builds do not, so the shipped wasm could trap on an overflow that
 //! every debug-profile test passed. The fix has two halves that both have to
 //! survive — `[profile.release]` keeps `overflow-checks = true`, and the
-//! required `ci` job runs `cargo test --release` so the test binaries are
+//! required `ci` job runs `cargo test --release --locked` so the test binaries are
 //! compiled with that profile.
 //!
 //! Nothing else in the repo notices if one half is dropped: tests stay green in
-//! both profiles, `cargo build --release --target wasm32v1-none` still succeeds,
+//! both profiles, `cargo build --release --locked --target wasm32v1-none` still succeeds,
 //! and the drift only reappears in production. This test reads the two files and
 //! fails, turning a silent regression into a deliberate, reviewed edit.
 
@@ -18,7 +18,7 @@ use std::path::Path;
 const MANIFEST: &str = "Cargo.toml";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 const RELEASE_TABLE: &str = "[profile.release]";
-const RELEASE_TEST_COMMAND: &str = "cargo test --release";
+const RELEASE_TEST_COMMAND: &str = "cargo test --release --locked";
 
 fn repo_file(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);

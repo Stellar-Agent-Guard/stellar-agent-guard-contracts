@@ -31,7 +31,7 @@ printf '%s\n' '=========================='
 test_output="$(mktemp)"
 trap 'rm -f "$test_output"' EXIT
 
-if cargo test 2>&1 | tee "$test_output" >/dev/null; then
+if cargo test --locked 2>&1 | tee "$test_output" >/dev/null; then
   expected_count="$(grep -Eo '[0-9]+ tests' "$README" | awk '{print $1}' | sort -nu | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
   actual_count="$(sed -nE 's/.*test result: ok\. ([0-9]+) passed.*/\1/p' "$test_output" | awk '{total += $1} END {print total + 0}')"
   if [[ "$expected_count" =~ ^[0-9]+$ ]] && [[ "$actual_count" == "$expected_count" ]]; then
@@ -40,14 +40,14 @@ if cargo test 2>&1 | tee "$test_output" >/dev/null; then
     check_fail "README test count claims [${expected_count}], cargo test reports ${actual_count}"
   fi
 else
-  check_fail "cargo test could not run, so the README test-count claim was not verified"
+  check_fail "cargo test --locked could not run, so the README test-count claim was not verified"
 fi
 
 if [[ -f "$WASM" ]]; then
   wasm_hash="$(sha256sum "$WASM" | awk '{print $1}')"
   check_info "Built Wasm SHA-256 is ${wasm_hash}; deterministic builds are checked separately"
 else
-  check_fail "Wasm artifact is missing; run cargo build --release --target wasm32v1-none"
+  check_fail "Wasm artifact is missing; run cargo build --release --locked --target wasm32v1-none"
 fi
 
 if [[ -f "$FIXTURE_INDEX" ]]; then

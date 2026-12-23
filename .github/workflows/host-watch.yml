@@ -59,16 +59,16 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features
+        run: cargo clippy --all-targets --all-features --locked
 
       - name: Unit + integration tests
-        run: cargo test
+        run: cargo test --locked
 
       - name: Build contract wasm
-        run: cargo build --release --target wasm32v1-none
+        run: cargo build --release --locked --target wasm32v1-none
 
       - name: Build custom-account transaction helper
-        run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+        run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml --locked
 
       - name: Check Futurenet RPC health and protocol
         env:

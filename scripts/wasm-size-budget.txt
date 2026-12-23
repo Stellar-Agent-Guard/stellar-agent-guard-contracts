@@ -11,14 +11,14 @@
 # Artifact measured when this budget was committed:
 #   target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
 # built with the repository's real release command:
-#   cargo build --release --target wasm32v1-none
+#   cargo build --release --locked --target wasm32v1-none
 # on the pinned toolchain in rust-toolchain.toml.
 #
 # Baseline: 111679 bytes
 # Budget:   117263 bytes (= ceil(111679 * 1.05), about 5% headroom)
 #
 # To increase the budget deliberately:
-#   1. Rebuild the WASM with `cargo build --release --target wasm32v1-none`.
+#   1. Rebuild the WASM with `cargo build --release --locked --target wasm32v1-none`.
 #   2. Inspect the section breakdown (`./scripts/check-wasm-size.sh`) to confirm
 #      which section grew and why.
 #   3. Update `bytes` below to the new size plus the intended headroom.

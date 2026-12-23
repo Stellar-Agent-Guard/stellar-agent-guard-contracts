@@ -27,34 +27,34 @@ cd stellar-agent-guard-contracts
 # 1. Dependency security and license policy
 # Install cargo-deny once, then check dependencies against deny.toml.
 cargo install --locked cargo-deny
-cargo deny check
+cargo deny check --locked
 
 # 2. Format check
 cargo fmt --check
 
 # 3. Clippy. The `-D warnings` flag makes this a gate; without it the
 #    `[lints.clippy] all/pedantic = "deny"` groups still print as warnings.
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --all-targets --all-features --locked -- -D warnings
 
 # 4. Unit + integration tests
-cargo test
+cargo test --locked
 #    Adding or removing tests? Update the "N tests" count in README.md (Quick
 #    Start and Testing & CI) in the same PR. scripts/verify-readme.sh sums the
 #    `test result: ok. N passed` lines and fails CI if the README disagrees.
 
 # 4b. The same suite under the release profile (issue #121). The shipped
-#     artifact is release-mode wasm, so CI runs `cargo test --release` as well:
+#     artifact is release-mode wasm, so CI runs `cargo test --release --locked` as well:
 #     it compiles the test binaries with [profile.release] (opt-level = "z",
 #     LTO, panic = "abort", overflow-checks = true), which is where an
 #     overflow-only or panic-path regression would otherwise hide.
 #     ~2s on a warm target dir, ~2min the first time the release graph builds.
-cargo test --release
+cargo test --release --locked
 
 # 5. Public API documentation, warnings denied
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
 # 6. Build the contract wasm (Soroban 27 targets wasm32v1-none)
-cargo build --release --target wasm32v1-none
+cargo build --release --locked --target wasm32v1-none
 
 # 7. Check the release WASM for panic/unwrap strings
 bash scripts/check-wasm-panic-strings.sh
@@ -71,9 +71,9 @@ scripts/check-enforcement-scope.sh
 #    it explicitly with the same four commands; run them here too, because the
 #    build alone does not run its tests.
 cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check
-cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path tools/agent-tx/Cargo.toml
-cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path tools/agent-tx/Cargo.toml --locked
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml --locked
 ```
 
 Two CI jobs sit outside the `ci` job and are not merge requirements. Run the
@@ -441,7 +441,7 @@ Adding a new denial reason touches at least five places across the repository: t
 - **Auth-checked vocabulary check**: `cargo test --test auth_checked_vocabulary` (verifies `auth-checked-vocabulary.json` coverage).
 - **Discriminant stability check**: `cargo test error_code_discriminant_stability_spec_7`.
 - **ABI snapshot check**: Update the committed baseline with `UPDATE_SNAPSHOTS=1 cargo test --test abi_snapshot`, then inspect with `git diff tests/snapshots/abi_snapshot.txt`.
-- **Local build & lints**: `cargo fmt --check && cargo clippy --all-targets --all-features && cargo test`.
+- **Local build & lints**: `cargo fmt --check && cargo clippy --all-targets --all-features --locked && cargo test --locked`.
 
 For the full detailed walkthrough, see [`docs/contributing.md`](docs/contributing.md#how-to-add-a-new-error-variant-end-to-end).
 
