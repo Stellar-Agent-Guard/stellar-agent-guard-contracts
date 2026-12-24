@@ -822,8 +822,11 @@ agent-tx preflight --guard C... --asset C... --to G... --amount 1100 --network t
 
 - `--rpc-url <url>` still overrides the endpoint for a custom or self-hosted node.
   Passing `--network` *and* `--rpc-url` together is an error that names both flags
-  rather than a silent precedence rule. A preset's own URL given through `--rpc-url`
-  is recognised, and gets that preset's passphrase.
+  rather than a silent precedence rule. An `https://` preset URL given through
+  `--rpc-url` is recognised and gets that preset's passphrase, including with an
+  explicit port `:443`, a path, or different host letter case. A non-default port
+  or a plaintext `http://` URL is a custom endpoint: it is not mapped to a named
+  network and requires `--network-passphrase`.
 - `--network-passphrase <phrase>` overrides the passphrase — for a local
   `stellar standalone` instance or a fork.
 - Selecting mainnet, by preset or by URL, prints a one-line reminder to stderr: this
