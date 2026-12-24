@@ -139,8 +139,8 @@ policy evaluation. CAP-71 delegation (`env.custom_account().get_delegated_signer
 
 `auth_contexts` exposes `contract`, `fn_name`, and raw `args` for **every** call the account
 authorizes. The Stellar Asset Contract interface is fixed and known, so for SAC token calls the
-arguments are meaningful to us: `transfer(from, to, amount)` and `transfer_from(from, spender,
-to, amount)` lay out recipient and amount at known positions. No other Soroban contract exposes
+arguments are meaningful to us: `transfer(from, to, amount)` and
+`transfer_from(spender, from, to, amount)` lay out recipient and amount at known positions. No other Soroban contract exposes
 a fixed, knowable argument schema, and per-call value moved is frequently a return value or an
 internal effect that is not readable at authorization time.
 
@@ -1200,18 +1200,23 @@ no funds, which is why it is safe to admit inside the policy engine at all.
 calls whose semantics and arguments are known:
 
 - `transfer` args: `(from, to, amount)` — the account is `from`; recipient = args[1], amount = args[2].
-- `transfer_from` args: `(from, spender, to, amount)` — the account is `from` and the spender;
-  recipient = args[2], amount = args[3].
+- `transfer_from` args: `(spender, from, to, amount)` (SEP-41 order) — the account is the spender
+  (args[0]); the holder `from` is args[1]; recipient = args[2], amount = args[3].
 
-**Party binding (issue #10).** Classification is not based on contract and function name alone.
-After exact-arity validation, `args[0]` must decode to an `Address` equal to
-`env.current_contract_address()`; for `transfer_from`, `args[1]` must also decode to that same
-address. A context naming another `from` — including one where the guarded account appears only as
-`to` — or another spender is not a transfer this account is making, so it is classified as
-`Unknown` and denied with the existing stable `UnknownContract` reason. This is a deliberate
-deny-vs-`Unknown` choice: it adds no reason code, event topic, or decision-table row, while keeping
-default-deny. Malformed or non-address party fields take the same `Unknown` path, and no recipient
-or amount from such a context is ever scored against the window.
+**Party binding (issue #10, SEP-41).** Classification is not based on contract and function name
+alone. After exact-arity validation:
+- For `transfer`, `args[0]` must decode to an `Address` equal to `env.current_contract_address()`.
+- For `transfer_from`, `args[0]` (the spender) must decode to that same address, and `args[1]`
+  (the holder `from`) must decode to an `Address`; the holder may be a third-party account whose
+  allowance the guarded account spends.
+
+A context naming another `transfer` source — including one where the guarded account appears only
+as `to` — or a `transfer_from` whose spender is not the guarded account is not a transfer this
+account is making, so it is classified as `Unknown` and denied with the existing stable
+`UnknownContract` reason. This is a deliberate deny-vs-`Unknown` choice: it adds no reason code,
+event topic, or decision-table row, while keeping default-deny. Malformed or non-address party
+fields take the same `Unknown` path, and no recipient or amount from such a context is ever scored
+against the window.
 
 **Asset identity is load-bearing for the per-tx cap.** The classified asset is what resolves the
 effective per-tx cap in rule 3 below (a matching `asset_caps` entry, otherwise the global
@@ -2235,7 +2240,7 @@ Telemetry consumers and SDK error decoders must distinguish **policy deployment/
 | **Policy deployment / config validation** | `set_policy`, `add_recipient`, `remove_recipient`, `increase_window_cap` failing `validate_config` (`InvalidConfig`); `initialize` / `rotate_agent_key` with all-zero `agent_pubkey` (`InvalidConfig`); read-only `validate_policy` / `dry_run_set_policy` | **Never** | **None** (`policy_set`, `policy_no_recipient`, `initialized`, `agent_rotated` are not emitted) |
 | **Host / cryptographic pre-decision trap** | Bad Ed25519 signature trapping inside `ed25519_verify` (`__check_auth` step 2); host auth-tree / nonce / arg mismatch failing before `__check_auth` executes | **Never** | **None** |
 | **Pre-classification `__check_auth` rejection** | Missing `AgentPubkey` (`NotInitialized`, step 1); missing `Policy` (`NoPolicy`, step 3); `auth_contexts.len() > MAX_AUTH_CONTEXTS` (`TooManyAuthContexts`, §4 row 0) | **Yes** (`blocked`, `<reason>`, per context with `context_index`, `contract`, `fn_name`, `revision`) | **None** (no window write or `window_merged`) |
-| **Malformed call invocation inside `__check_auth`** | Allowlisted SAC `transfer` / `transfer_from` with wrong arity, wrong argument type, or non-self `from` (`UnknownContract`); valid SAC transfer with `amount <= 0` (`InvalidAmount`) | **Yes** (`blocked`, `unknown_contract` or `invalid_amount`, per context) | **None** (no window write) |
+| **Malformed call invocation inside `__check_auth`** | Allowlisted SAC `transfer` / `transfer_from` with wrong arity, wrong argument type, or non-self `from` (for `transfer`) / non-self `spender` (for `transfer_from`) (`UnknownContract`); valid SAC transfer with `amount <= 0` (`InvalidAmount`) | **Yes** (`blocked`, `unknown_contract` or `invalid_amount`, per context) | **None** (no window write) |
 
 On-ledger, Soroban rolls back state and discards events from any failed transaction; during RPC simulation (`simulateTransaction`), pre-classification and malformed-call rejections inside `__check_auth` surface their diagnostic `event_auth_checked` events, whereas policy-config validation failures and cryptographic/host traps emit zero `auth_checked` events.
 

@@ -13,7 +13,7 @@ This boundary is an inherent property of the platform (the auth context does not
 The `auth_contexts` argument to `__check_auth` exposes `contract`, `fn_name`, and raw `args` for every call the account authorizes. The Stellar Asset Contract interface is fixed and known, so for SAC token calls the arguments are meaningful:
 
 - `transfer(from, to, amount)` — recipient at args[1], amount at args[2]
-- `transfer_from(from, spender, to, amount)` — recipient at args[2], amount at args[3]
+- `transfer_from(spender, from, to, amount)` — spender at args[0] (the guard), holder at args[1], recipient at args[2], amount at args[3]
 
 No other Soroban contract exposes a fixed, knowable argument schema, and per-call value moved is frequently a return value or an internal effect that is not readable at authorization time.
 
