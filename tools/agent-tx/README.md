@@ -192,8 +192,8 @@ On a `failed` run the symbol names the failure itself:
 - `status` and `verify` already print a single documented JSON object (below);
   `--json` is accepted there and does not change that output.
 - `policy` prints `null` or the rendered policy as prose by default, and a
-  single `{"policy": ...}` object under `--json` (the same rendering, as a JSON
-  string).
+  single `{"policy": ...}` object under `--json`, where `policy` is the decoded
+  policy as a structured JSON object (or `null` when absent).
 - `guards` edits the local registry and rejects `--json`.
 - Usage errors — a malformed address, an unknown flag — stay human-readable on
   stderr with exit code `1` in both modes: they are mistakes, not runs, and
@@ -338,6 +338,16 @@ agent-tx policy --guard C...
 ```
 
 Returns the current `PolicyConfig` structure, or `null` if no policy is installed (default-deny state).
+
+With `--json`, stdout is one object whose `policy` field is the decoded policy as a structured JSON object — maps become JSON objects, vectors become arrays, addresses become StrKey strings, and numbers keep their numeric type. When no policy is installed, `policy` is `null`:
+
+```json
+{"policy":{"allow_any_recipient":false,"assets":["C..."],"dms_grace_secs":0,"paused":false,"per_tx_cap":1000,"protocol_calls_per_window":0,"recipient_window_caps":[],"recipients":[],"window_cap":0,"window_secs":60}}
+```
+
+```json
+{"policy":null}
+```
 
 ### `check`
 

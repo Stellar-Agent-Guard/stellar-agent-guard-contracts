@@ -5412,7 +5412,7 @@ fn cmd_policy(
     let entries = res["entries"].as_array().ok_or("no entries in response")?;
 
     if entries.is_empty() {
-        print_policy(reporter, None);
+        print_policy(reporter, None, serde_json::Value::Null);
         return Ok(());
     }
 
@@ -5423,11 +5423,11 @@ fn cmd_policy(
     match le {
         LedgerEntryData::ContractData(cdata) => match cdata.val {
             ScVal::Void => {
-                print_policy(reporter, None);
+                print_policy(reporter, None, serde_json::Value::Null);
             }
             other => {
                 // Pretty-print the policy ScVal
-                print_policy(reporter, Some(&scval_str(&other)));
+                print_policy(reporter, Some(&scval_str(&other)), scval_json(&other));
             }
         },
         _ => {
@@ -5440,10 +5440,10 @@ fn cmd_policy(
 
 /// The installed policy as this command prints it: `null` or the rendered
 /// `PolicyConfig` by default, and one `{"policy": ...}` object under `--json`
-/// (the same rendering as a JSON string, so the flag never prints prose).
-fn print_policy(reporter: &Reporter, rendered: Option<&str>) {
+/// where `policy` is a structured JSON value (or `null` when absent).
+fn print_policy(reporter: &Reporter, rendered: Option<&str>, value: serde_json::Value) {
     if reporter.json {
-        println!("{}", serde_json::json!({ "policy": rendered }));
+        println!("{}", serde_json::json!({ "policy": value }));
     } else {
         println!("{}", rendered.unwrap_or("null"));
     }

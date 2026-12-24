@@ -121,6 +121,80 @@ fn run_check(url: &str, json: bool) -> (String, String, Option<i32>) {
     )
 }
 
+/// A `LedgerEntryData::ContractData` entry holding a PolicyConfig-shaped
+/// `ScVal::Map` (per_tx_cap = 1000, window_secs = 60, paused = false,
+/// assets = [VALID_TOKEN]), encoded as base64 XDR for the `policy` stub.
+const POLICY_XDR: &str = "AAAABgAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAQAAAAEAAAAPAAAABlBvbGljeQAAAAAAAQAAABEAAAABAAAABAAAAA8AAAAKcGVyX3R4X2NhcAAAAAAACgAAAAAAAAAAAAAAAAAAA+gAAAAPAAAAC3dpbmRvd19zZWNzAAAAAAUAAAAAAAAAPAAAAA8AAAAGcGF1c2VkAAAAAAAAAAAAAAAAAA8AAAAGYXNzZXRzAAAAAAAQAAAAAQAAAAEAAAASAAAAAVcFpAb+mcvCKWQPJWEFqeA/rbNroH0aLBMDZklhkuZp";
+
+/// Run `agent-tx policy` against the stub and return its streams verbatim.
+fn run_policy(url: &str, json: bool) -> (String, String, Option<i32>) {
+    let mut command = Command::new(BIN);
+    command.args([
+        "policy",
+        "--guard",
+        VALID_GUARD,
+        "--rpc-url",
+        url,
+        "--network-passphrase",
+        "Test SDF Network ; September 2015",
+    ]);
+    if json {
+        command.arg("--json");
+    }
+    let output = command
+        .env_remove("AGENT_SECRET")
+        .output()
+        .expect("agent-tx runs");
+    (
+        String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr is UTF-8"),
+        output.status.code(),
+    )
+}
+
+#[test]
+fn policy_json_is_a_structured_object_when_a_policy_is_installed() {
+    let (url, _) = stub_rpc(json!({ "entries": [{ "xdr": POLICY_XDR }] }));
+    let (stdout, stderr, code) = run_policy(&url, true);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    let policy = &value["policy"];
+    assert!(
+        policy.is_object(),
+        "policy must be a JSON object, not an escaped string: {value}"
+    );
+    assert_eq!(policy["per_tx_cap"], 1000);
+    assert_eq!(policy["window_secs"], 60);
+    assert_eq!(policy["paused"], json!(false));
+    assert_eq!(policy["assets"], json!([VALID_TOKEN]));
+    assert_eq!(value.as_object().expect("one JSON object").len(), 1);
+
+    // Without the flag the human-readable rendering is unchanged.
+    let (url, _) = stub_rpc(json!({ "entries": [{ "xdr": POLICY_XDR }] }));
+    let (stdout, stderr, code) = run_policy(&url, false);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        format!("{{per_tx_cap: 1000, window_secs: 60, paused: false, assets: [{VALID_TOKEN}]}}\n")
+    );
+}
+
+#[test]
+fn policy_json_is_null_when_the_policy_is_missing() {
+    let (url, _) = stub_rpc(json!({ "entries": [] }));
+    let (stdout, stderr, code) = run_policy(&url, true);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value, json!({ "policy": null }));
+
+    let (url, _) = stub_rpc(json!({ "entries": [] }));
+    let (stdout, stderr, code) = run_policy(&url, false);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stdout, "null\n");
+}
+
 #[test]
 fn json_mode_writes_exactly_one_simulated_check_object_to_stdout() {
     let (url, requests) = stub_rpc(json!({ "minResourceFee": "100" }));

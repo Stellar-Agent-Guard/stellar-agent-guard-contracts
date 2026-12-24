@@ -35,7 +35,7 @@ fn __check_auth(
    - Account-level gates next: no policy → admin freeze (admin `freeze` or agent `self_lock`) →
      dead-man switch → pause → active window.
    - Per-context classification: each `Context` is parsed into a typed call (`SelfCall`, `AssetTransfer`, `AssetOther`, `Protocol`, `Unknown`, `CreateContract`).
-   - Per-kind enforcement: asset transfers get recipient allowlist + per-tx cap + rolling window. Protocol calls get contract + function allowlist. Everything else is denied.
+   - Per-kind enforcement: asset transfers get recipient allowlist + per-tx cap + rolling window (global and per-recipient). Protocol calls get contract + function allowlist and the `protocol_calls_per_window` rate limit. A non-transfer function on a listed asset is denied with `AssetFnNotAllowed`. Everything else is denied.
    - **All-or-nothing commit:** Window admissions are staged and only committed to storage if *every* context passes.
 
 5. **Return `Ok(())`** to approve, or **`Err(reason)`** to reject the entire transaction.
@@ -66,6 +66,7 @@ For other calls, the arguments are not interpretable — see [Enforcement Scope]
 |---|---|---|
 | `Unauthorized` | 1 | **Reserved — never emitted** (issue #292): a bad signature dies in the `ed25519_verify` host trap (`InvokeError::Abort`) before any policy state is read |
 | `NotInitialized` | 3 | No agent key registered |
+| `InvalidAmount` | 5 | SAC transfer with a non-positive amount (`invalid_amount`) |
 | `NoPolicy` | 12 | No policy installed (default-deny) |
 | `AdminFrozen` | 10 | Admin freeze active |
 | `HeartbeatExpired` | 11 | Dead-man switch triggered |
@@ -83,6 +84,7 @@ For other calls, the arguments are not interpretable — see [Enforcement Scope]
 | `RecipientBlocked` | 29 | Transfer to an explicitly blocked recipient |
 | `ProtocolCallRateExceeded` | 30 | Protocol call rate limit exceeded |
 | `DecisionInvariantViolation` | 31 | Internal enforcement verdict invariant failed |
+| `AssetFnNotAllowed` | 32 | Non-transfer function on a listed SAC contract (`asset_fn_not_allowed`) — e.g. `mint`, `burn`, `clawback`, `set_admin`, `pause`, `unpause` |
 | `TooManyAuthContexts` | 33 | Batch exceeds `MAX_AUTH_CONTEXTS` (64) contexts (§4 row 0) |
 
 The table above lists the enforcement-path codes; [SPEC §7.1](../../SPEC.md#71-error-code--checkresult-variant--reason-symbol-mapping)
@@ -188,7 +190,7 @@ without `--secret` the verdict is `INDETERMINATE` and exits `2`. See
 | Bad signature / wrong key | no — `ed25519_verify` aborts the frame | **absent**, and no `fn_call … __check_auth` line either | none: `Unauthorized` (1) is ABI-only, the host traps instead (SPEC §7.1) | `wrong_signature_is_rejected_by_host_crypto` |
 | Account-level gate (freeze, dead-man, pause, active window) | yes, once per transaction | one per context, **all** `blocked` with the same reason | `AdminFrozen` 10 / `HeartbeatExpired` 11 / `Paused` 13 / `OutsideActiveWindow` 14; which one, per SPEC §5.2's precedence | the capture above (11), `account_gates_order_beats_calls` |
 | Batch over `MAX_AUTH_CONTEXTS` (64) | §4 row 0 only — no context is parsed | **one** event, `context_index = 0`, not one per context | `TooManyAuthContexts` (33) | `auth_context_batch_over_limit_fails_before_staging_admissions`, SPEC §6 |
-| Per-call denial (rule 7) | yes, per context | earlier contexts `allowed`, first failing one `blocked` | 20–31, reporting the **first** failing context in auth-context iteration order | SPEC §6.0, `mixed_multi_context_batch_reports_the_first_failing_context` |
+| Per-call denial (rule 7) | yes, per context | earlier contexts `allowed`, first failing one `blocked` | 5, 20–32, reporting the **first** failing context in auth-context iteration order | SPEC §6.0, `mixed_multi_context_batch_reports_the_first_failing_context` |
 
 The symbol ↔ code ↔ reachability correspondence for all 25 variants is
 [SPEC §7.1](../../SPEC.md#71-error-code--checkresult-variant--reason-symbol-mapping), and what
