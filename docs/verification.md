@@ -324,6 +324,12 @@ The script builds twice into separate `CARGO_TARGET_DIR` directories so no
 artifact is shared between runs. It is the same check the `wasm-reproducible`
 CI job runs, so a local pass and a CI pass are the same statement.
 
+By default the script creates a unique `target/repro-check.XXXXXX` directory
+and removes it on exit. `REPRO_WORK_DIR` may override that directory only with
+a path strictly inside this repository's `target/` directory. Paths containing
+`..`, `target/` itself, and paths with a symlinked component are rejected with
+exit code `2` before any cleanup runs; paths with spaces are supported.
+
 ### Step 7 — verify the SBOM (optional but recommended for auditors)
 
 ```bash

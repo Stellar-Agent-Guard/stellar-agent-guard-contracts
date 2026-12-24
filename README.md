@@ -907,6 +907,11 @@ Run exactly the same check locally:
 # OK: both builds produced 3f1c…
 ```
 
+The script creates a unique `target/repro-check.XXXXXX` directory and removes it
+on exit. `REPRO_WORK_DIR` may override that directory only with a path strictly
+inside the repository's `target/` directory; paths containing `..`, `target/`
+itself, and paths that traverse symlinks are rejected before any cleanup runs.
+
 Two honest caveats:
 
 - **No hash was pinned in this repository before this pin existed.** The
@@ -1227,6 +1232,7 @@ cargo test
 cargo test --release                                         # same suite under [profile.release] (issue #121)
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
+bash tests/scripts/run.sh                                    # shell-script regression tests
 scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 # tools/agent-tx is a separate cargo project — CI gates it explicitly too
@@ -1250,7 +1256,7 @@ roughly two minutes of dependency compilation once (issue #121).
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
 dependency policy (root, `tools/agent-tx`, `benches`, `fuzz`) → format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
 (dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
-README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
+README claim audit → docs link check → shell script regression tests → `agent-tx` format, clippy, tests, and build.
 The unwrap/expect guard is a grep over the enforcement sources and has no separate
 local command.
 
