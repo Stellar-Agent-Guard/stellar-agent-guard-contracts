@@ -27,6 +27,7 @@ release?" without hunting through `Cargo.toml`, `rust-toolchain.toml`,
 | Policy schema | **draft 2020-12** | `$schema` in [`policy.schema.json`](../policy.schema.json) | The JSON Schema the example policies and the CLI config are validated against. The contract's `validate_config` remains authoritative; the schema is a mirror for tooling (see the note in the schema's `description`). |
 | Decision table | **schema_version 1** | `schema_version` in [`decision-table.json`](../decision-table.json) | The machine-readable source of the SPEC §4 decision table. `tests/decision_table.rs` fails `cargo test` if the table, the SPEC, or `src/engine.rs` drift. |
 | Stellar protocol (verified) | **28** (testnet) | `network.protocol` in [`tests/fixtures/index.json`](../tests/fixtures/index.json) | The protocol the five Phase-1 scenarios were recorded on (2026-09-08). Verification does not carry forward to a later protocol without re-running the fixtures. |
+| `stellar-cli` | **28.0.0** | `version` in [`.github/workflows/host-watch.yml`](../.github/workflows/host-watch.yml) | The CLI version CI installs for the live compatibility watch. Tooling claims in README, installation, deployment runbook, and incident evidence must name this version; update them in the same PR when the pin moves. |
 | Storage layout | see [Storage Rent and TTL](rent-and-ttl.md) and [SPEC §10](../SPEC.md) | contract state keys | Any change to the storage keys or their TTL handling is a breaking contract release (see the note in SECURITY.md about the absence of a per-event version field). |
 
 ## MSRV coverage by crate
@@ -69,6 +70,7 @@ routine and which are breaking. The table below separates them.
 | Policy schema | keep in sync with any `PolicyConfig`/validation change | adding/removing/renaming a field breaks older CLI configs | `tests/policy_schema.rs` |
 | Decision table | edit `condition`/`result` here, then paste the rendered row into SPEC | adding/removing an `Error::` branch in `src/engine.rs` fails until the table is updated | `tests/decision_table.rs` |
 | Stellar protocol | re-run the recorded scenarios, update the fixture network fields | do not bump the number without new evidence; mark SECURITY.md STALE if unverified | fixture re-run on the new protocol |
+| `stellar-cli` | bump the pin in `host-watch.yml` and re-check documented commands | CLI flags or output can change; update README, installation, runbook, and incident-evidence docs in the same PR | `host-watch` workflow |
 | Storage layout | none — see [Storage Rent and TTL](rent-and-ttl.md) | any storage-key/TTL change is a breaking release (no per-event version field) | storage-key audit + migration guidance |
 
 ## Relationship to SECURITY.md

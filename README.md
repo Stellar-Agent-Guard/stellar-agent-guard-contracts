@@ -165,7 +165,7 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 354 tests, isolated (no network)
+cargo test                                      # full suite, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 #   summed across every test binary: 354 passed; 0 failed
@@ -185,12 +185,12 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `301` above is a claim CI checks, so it cannot rot silently here:
-`scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
-they differ from the `N tests` number stated in this README. When you add or remove
-tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
-— the check reads every `N tests` claim in the file, so a second, stale number
-anywhere fails it too.
+The suite size is a claim CI checks, so it cannot rot silently here: the single
+`test-count` marker in [Testing & CI](#testing--ci) is the only number
+`scripts/verify-readme.sh` reads, and it fails when that marker differs from the
+summed `passed` counts of the test run (reusing CI's existing test output when
+given one). When you add or remove tests, update the marker and the totals in
+that paragraph in the same PR.
 
 ## Public functions
 
@@ -403,7 +403,8 @@ write that installs the new one; policy, window, heartbeat, freeze state, and
 ```rust
 pub fn heartbeat(env: Env)
 ```
-The only self-call the policy allows. A valid caller is the **registered agent key and
+One of the two self-calls the policy allows (`heartbeat` and `self_lock`); only
+`heartbeat` records liveness. A valid caller is the **registered agent key and
 nothing else**: `heartbeat` does `require_auth` on the contract itself, so it routes
 through `__check_auth`, which verifies the agent's Ed25519 signature over the auth
 payload. It records `LastHeartbeat = now` and emits `EventHeartbeat`. A heartbeat arriving
@@ -415,10 +416,10 @@ it — only an admin `set_policy` with a renewed window restores the account.
 The `stellar` CLI cannot invoke it, because it cannot sign Soroban auth entries whose
 address is a contract. Use the repo's submission helper instead:
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx heartbeat \
+./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
 ```
 
@@ -438,10 +439,10 @@ policy denial prints the `auth_checked` diagnostic reason. The estimate is
 guarantee of the eventual inclusion fee.
 
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx preflight \
+./tools/agent-tx/target/release/agent-tx preflight \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
@@ -792,8 +793,8 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
   `rustup toolchain install` once, or just run a `cargo` command and let rustup
   install it. Confirm with `rustc --version` (issue #67, see
   [Reproducible builds](#reproducible-builds)).
-- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 27.1.0) for deployment
-  and admin invocations
+- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 28.0.0, the version
+  pinned in `.github/workflows/host-watch.yml`) for deployment and admin invocations
 - **Network access** to a Soroban RPC endpoint for anything on-chain
 
 | Network | Endpoint |
@@ -850,7 +851,7 @@ cargo build --release --target wasm32v1-none
 # submission helper (agent-tx: signs auth entries for the guard address; the
 # stellar CLI cannot — see "heartbeat" above)
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
-# → target/release/agent-tx
+# → tools/agent-tx/target/release/agent-tx
 ```
 
 Both builds are covered by the full local gate; the complete list of commands CI
@@ -902,10 +903,21 @@ Run exactly the same check locally:
 ```bash
 ./scripts/check-wasm-reproducible.sh
 # toolchain: rustc 1.99.0 …
+# cargo:     cargo 1.99.0 …
+# target:    wasm32v1-none
+# commit:    3f1c9ab
+# tree:      clean
 # build A: 3f1c…
 # build B: 3f1c…
 # OK: both builds produced 3f1c…
+# summary: commit=3f1c9ab… tree=clean sha256=3f1c… tied_to_commit=true status=reproducible
 ```
+
+The script first checks `git status --porcelain` and exits 3 on a dirty tree: a
+hash is evidence only when it is tied to a commit, so an uncommitted change
+must be committed or stashed before the result can be compared with a release.
+`--allow-dirty` runs the check anyway and reports `tree=dirty` with
+`tied_to_commit=false` — useful while iterating, never as provenance.
 
 Two honest caveats:
 
@@ -1201,6 +1213,7 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
+<!-- test-count: 354 -->
 354 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
@@ -1208,9 +1221,10 @@ cases — plus `__check_auth` Ed25519 signature verification and the full enforc
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
 `cargo test`): **354 passed; 0 failed**, summed across every test binary. That total
-is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
-fails if the number above drifts from reality, so adding tests means updating the
-quick-start comment and this paragraph in the same PR.
+is not a hand-maintained guess — the `test-count` marker above is the explicit
+claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
+and it fails if the marker drifts from the summed `passed` counts, so adding
+tests means updating the marker and this paragraph in the same PR.
 
 These are the commands CI runs, in the order the `ci` job runs them — the same
 block a contributor can copy (see also
@@ -1258,7 +1272,7 @@ A second job, `msrv`, reads `rust-version` from `Cargo.toml`
 (currently `1.91.0`), installs that release with the `wasm32v1-none` target, and runs
 clippy, the test suite, and the contract build on it — so the declared minimum is a
 tested fact rather than an aspiration. The same job lints, tests, and builds
-`tools/agent-tx` and type-checks the `benches` binaries on that release; `fuzz` is
+`tools/agent-tx` and lints and tests the `benches` binaries on that release; `fuzz` is
 nightly-only and is pinned by date instead (see
 [Upgrade compatibility](docs/upgrade-compatibility.md#msrv-coverage-by-crate)).
 Formatting stays on the pinned channel in that job because rustfmt output is
