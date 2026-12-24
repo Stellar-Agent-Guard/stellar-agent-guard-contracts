@@ -148,7 +148,10 @@ impl Plan {
         if self.paused {
             return Some(Error::Paused);
         }
-        if self.active_window_gate {
+        // The harness installs `active_from = now + 1`, which saturates at
+        // `u64::MAX`: at that timestamp the bound is not in the future, the
+        // gate cannot fire, and the per-context rules decide instead.
+        if self.active_window_gate && self.now != u64::MAX {
             return Some(Error::OutsideActiveWindow);
         }
         self.shapes.iter().find_map(|shape| shape.denial())
