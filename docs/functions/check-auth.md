@@ -56,7 +56,7 @@ pub struct ContractContext {
 
 For SAC token calls, the arguments are at known positions:
 - `transfer(from, to, amount)` — recipient at args[1], amount at args[2]
-- `transfer_from(from, spender, to, amount)` — recipient at args[2], amount at args[3]
+- `transfer_from(spender, from, to, amount)` — the guard is the spender at args[0], the holder is args[1], recipient at args[2], amount at args[3]
 
 For other calls, the arguments are not interpretable — see [Enforcement Scope](../enforcement-scope.md).
 
@@ -78,7 +78,7 @@ For other calls, the arguments are not interpretable — see [Enforcement Scope]
 | `ProtocolNotAllowed` | 24 | Call to non-allowlisted contract |
 | `FunctionNotAllowed` | 25 | Function not in protocol's allowlist |
 | `UnknownContract` | 26 | Contract not in assets or protocols |
-| `SelfFunctionNotAllowed` | 27 | Self-call to non-heartbeat function |
+| `SelfFunctionNotAllowed` | 27 | Self-call to a function other than `heartbeat` or `self_lock` |
 | `CreateContractNotAllowed` | 28 | Contract creation denied in v1 |
 | `RecipientBlocked` | 29 | Transfer to an explicitly blocked recipient |
 | `ProtocolCallRateExceeded` | 30 | Protocol call rate limit exceeded |

@@ -78,8 +78,12 @@ this page is the human checklist around it. Release provenance is tracked by
   git push origin vX.Y.Z
   ```
 
-- [ ] The `gates` job re-runs format, clippy, and tests; a failed gate blocks
-      release creation.
+- [ ] The `version` job checks the tag against `Cargo.toml`, and the `gates`
+      job runs the full ci.yml suite as a reusable workflow (dependency
+      policy, format, unwrap guard, clippy, dev + release tests, fixture
+      vocabulary, docs, wasm size/panic checks, README/docs/enforcement
+      audits, agent-tx and benches gates, fuzz smoke, MSRV, and wasm
+      reproducibility); a failed gate blocks release creation.
 - [ ] Confirm the release publishes all four assets: the WASM, its `.sha256`,
       `provenance.txt`, and `sbom.cdx.json`.
 - [ ] Confirm `provenance.txt` names the tag, the commit, and the pinned toolchain.
