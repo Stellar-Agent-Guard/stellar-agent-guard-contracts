@@ -75,6 +75,7 @@
         "paused": { "type": "boolean", "description": "Block the contract even when otherwise allowlisted." }
       },
       "required": ["contract"]
+      
     },
     "assetCap": {
       "type": "object", "additionalProperties": false,
