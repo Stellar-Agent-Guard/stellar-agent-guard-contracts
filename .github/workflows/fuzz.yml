@@ -63,6 +63,12 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
+      # cargo-fuzz has no `--locked` flag, so assert the fuzz lockfile before
+      # the run: `cargo metadata --locked` fails if fuzz/Cargo.lock would need
+      # updating.
+      - name: Verify fuzz lockfile is current
+        run: cargo +${{ steps.toolchain.outputs.name }} metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
+
       - name: Run bounded check-auth smoke test
         run: cargo +${{ steps.toolchain.outputs.name }} fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
 
@@ -81,5 +87,10 @@ jobs:
           toolchain: nightly-2026-12-01
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
+      # cargo-fuzz has no `--locked` flag; assert the lockfile first, as in
+      # the job above.
+      - name: Verify fuzz lockfile is current
+        run: cargo +${{ steps.toolchain.outputs.name }} metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
+
       - name: Run bounded heartbeat smoke test
         run: cargo +${{ steps.toolchain.outputs.name }} fuzz run heartbeat_input --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096
