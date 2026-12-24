@@ -165,7 +165,7 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 351 tests, isolated (no network)
+cargo test                                      # full suite, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 #   summed across every test binary: 351 passed; 0 failed
@@ -185,12 +185,12 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `301` above is a claim CI checks, so it cannot rot silently here:
-`scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
-they differ from the `N tests` number stated in this README. When you add or remove
-tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
-— the check reads every `N tests` claim in the file, so a second, stale number
-anywhere fails it too.
+The suite size is a claim CI checks, so it cannot rot silently here: the single
+`test-count` marker in [Testing & CI](#testing--ci) is the only number
+`scripts/verify-readme.sh` reads, and it fails when that marker differs from the
+summed `passed` counts of the test run (reusing CI's existing test output when
+given one). When you add or remove tests, update the marker and the totals in
+that paragraph in the same PR.
 
 ## Public functions
 
@@ -1201,6 +1201,7 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
+<!-- test-count: 351 -->
 351 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
@@ -1208,9 +1209,10 @@ cases — plus `__check_auth` Ed25519 signature verification and the full enforc
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
 `cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
-is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
-fails if the number above drifts from reality, so adding tests means updating the
-quick-start comment and this paragraph in the same PR.
+is not a hand-maintained guess — the `test-count` marker above is the explicit
+claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
+and it fails if the marker drifts from the summed `passed` counts, so adding
+tests means updating the marker and this paragraph in the same PR.
 
 These are the commands CI runs, in the order the `ci` job runs them — the same
 block a contributor can copy (see also
