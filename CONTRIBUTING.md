@@ -88,6 +88,16 @@ determinism check when you touch the build; the `msrv` job is proven by CI (see
 ./scripts/check-wasm-reproducible.sh
 ```
 
+It exits 3 on a dirty tree, because a hash that is not tied to a commit is not
+evidence. Use `--allow-dirty` while iterating if you only want the determinism
+signal; its output is labelled `tied_to_commit=false`.
+
+The script's own tests stub `cargo`/`rustc` and run without a toolchain:
+
+```bash
+./scripts/tests/check-wasm-reproducible.test.sh
+```
+
 One CI step has no separate command: the **unwrap/expect guard** greps
 `src/lib.rs`, `src/types.rs`, and the non-test halves of `src/engine.rs` and
 `src/window.rs` for `.unwrap(`/`.expect(`, and fails the job if it finds any

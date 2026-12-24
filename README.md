@@ -902,10 +902,21 @@ Run exactly the same check locally:
 ```bash
 ./scripts/check-wasm-reproducible.sh
 # toolchain: rustc 1.99.0 …
+# cargo:     cargo 1.99.0 …
+# target:    wasm32v1-none
+# commit:    3f1c9ab
+# tree:      clean
 # build A: 3f1c…
 # build B: 3f1c…
 # OK: both builds produced 3f1c…
+# summary: commit=3f1c9ab… tree=clean sha256=3f1c… tied_to_commit=true status=reproducible
 ```
+
+The script first checks `git status --porcelain` and exits 3 on a dirty tree: a
+hash is evidence only when it is tied to a commit, so an uncommitted change
+must be committed or stashed before the result can be compared with a release.
+`--allow-dirty` runs the check anyway and reports `tree=dirty` with
+`tied_to_commit=false` — useful while iterating, never as provenance.
 
 Two honest caveats:
 
