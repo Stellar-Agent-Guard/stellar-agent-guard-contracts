@@ -268,6 +268,15 @@ jobs:
   # of "formatted". `RUSTUP_TOOLCHAIN` overrides the rust-toolchain.toml pin
   # for every later step; without it `cargo` would silently keep using the
   # pinned channel and this job would prove nothing.
+  #
+  # Issue #759: the root crate is not the whole repository. `tools/agent-tx`
+  # (the signing tool operators run) and `benches` are separate cargo
+  # projects, so a root-only run never compiles them and they could adopt a
+  # newer language or dependency feature unnoticed. Both are checked on the
+  # same derived MSRV here. `fuzz` is deliberately outside the floor: it is
+  # nightly-only (cargo-fuzz needs `-Z` flags), so it is pinned by date in the
+  # `ci` job instead. The coverage and the exclusion are documented in
+  # docs/upgrade-compatibility.md and pinned by tests/msrv_matrix.rs.
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -299,10 +308,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
+            tools/agent-tx/target
+            benches/target
           # Keyed by the MSRV: a target directory built by the pinned channel
           # must not be restored into this leg (cargo would rebuild it, but a
-          # shared key would also evict the `ci` job's cache entry).
-          key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock') }}
+          # shared key would also evict the `ci` job's cache entry). Every
+          # lockfile that a step below resolves is in the key, so a nested
+          # dependency change invalidates this cache too.
+          key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock', 'benches/Cargo.lock') }}
 
       - name: Clippy on the MSRV (all + pedantic deny, all targets/features)
         run: cargo clippy --all-targets --all-features -- -D warnings
@@ -312,6 +325,32 @@ jobs:
 
       - name: Contract build on the MSRV (wasm32v1-none)
         run: cargo build --release --target wasm32v1-none
+
+      # Issue #759: tools/agent-tx has its own Cargo.toml and Cargo.lock, so
+      # the root steps above never compile it. It signs and submits guard
+      # authorization entries, so a contributor on the declared floor must be
+      # able to build and test it, not just the contract.
+      - name: Agent submission tool clippy on the MSRV (tools/agent-tx)
+        run: cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets --all-features -- -D warnings
+
+      - name: Agent submission tool tests on the MSRV (tools/agent-tx)
+        run: cargo test --manifest-path tools/agent-tx/Cargo.toml
+
+      - name: Agent submission tool build on the MSRV (tools/agent-tx)
+        run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+
+      # Issue #759: benches depends on the root crate with `testutils`, so this
+      # also proves the test-support surface (not just the contract) compiles
+      # on the floor. `--all-targets` builds every benchmark binary.
+      - name: Bench binaries clippy on the MSRV (benches)
+        run: cargo clippy --manifest-path benches/Cargo.toml --all-targets --all-features -- -D warnings
+
+      - name: Bench binaries tests on the MSRV (benches)
+        run: cargo test --manifest-path benches/Cargo.toml
+
+      # `fuzz` is intentionally absent: cargo-fuzz requires nightly, which is
+      # pinned by date in the `ci` job. See the note above this job and the
+      # MSRV coverage table in docs/upgrade-compatibility.md.
 
   # Issue #67: the released artifact ships with a SHA-256 that downstream
   # bytecode verification pins, so "two clean builds of this commit agree"

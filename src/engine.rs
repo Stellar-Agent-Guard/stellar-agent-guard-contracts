@@ -2427,6 +2427,52 @@ mod tests {
     }
 
     #[test]
+    fn active_window_bound_past_u64_max_cannot_be_expressed() {
+        // `active_from = now + 1` saturates at `u64::MAX`, so at that exact
+        // timestamp the bound is not in the future and §4 row 5 cannot fire:
+        // the per-context rules decide. The heartbeat fuzz model mirrors this
+        // (fuzz/fuzz_targets/heartbeat_input.rs).
+        let env = Env::default();
+        let sa = self_addr(&env);
+        let mut p = base_policy(&env);
+        p.active_from = u64::MAX;
+
+        let mut l = Ledger::empty(&env);
+        let d = decide(
+            &env,
+            &sa,
+            Some(&p),
+            &alive(),
+            &mut l,
+            u64::MAX,
+            vec![&env, proto_ctx(&env, 7, "transfer")],
+        );
+        assert!(
+            matches!(
+                d.first().unwrap(),
+                Decision::Blocked(Error::UnknownContract)
+            ),
+            "now == active_from == u64::MAX is inside the window, so the unknown contract decides"
+        );
+
+        // One second earlier the same bound is genuinely in the future.
+        let mut l = Ledger::empty(&env);
+        let d = decide(
+            &env,
+            &sa,
+            Some(&p),
+            &alive(),
+            &mut l,
+            u64::MAX - 1,
+            vec![&env, proto_ctx(&env, 7, "transfer")],
+        );
+        assert!(matches!(
+            d.first().unwrap(),
+            Decision::Blocked(Error::OutsideActiveWindow)
+        ));
+    }
+
+    #[test]
     fn heartbeat_allowed_but_expired_blocked_even_for_heartbeat() {
         let env = Env::default();
         let sa = self_addr(&env);

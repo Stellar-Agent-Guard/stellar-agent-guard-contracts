@@ -20,7 +20,7 @@ release?" without hunting through `Cargo.toml`, `rust-toolchain.toml`,
 
 | Component | Version | Source of truth | What it means for verification |
 |---|---|---|---|
-| Rust MSRV | **1.91.0** | `rust-version` in [`Cargo.toml`](../Cargo.toml) | The tested *floor*. The `msrv` CI job installs exactly this release (with the WASM target) and runs clippy, tests, and the WASM build. The floor is set by the dependency graph — `soroban-sdk` 27.0.6 itself declares `rust-version = "1.91.0"` — not by preference. |
+| Rust MSRV | **1.91.0** | `rust-version` in [`Cargo.toml`](../Cargo.toml) | The tested *floor*. The `msrv` CI job installs exactly this release (with the WASM target) and runs clippy, tests, and the WASM build. The floor is set by the dependency graph — `soroban-sdk` 27.0.6 itself declares `rust-version = "1.91.0"` — not by preference. The floor covers the nested crates too; see [MSRV coverage by crate](#msrv-coverage-by-crate). |
 | Rust toolchain (release channel) | **1.99.0** | `channel` in [`rust-toolchain.toml`](../rust-toolchain.toml) | The *pinned* compiler that builds the released artifact. `rustup` reads this file, so local builds and the `release` workflow use this exact toolchain; the `wasm-reproducible` CI job proves the hash is deterministic. |
 | `soroban-sdk` | **27.0.6** | `[dependencies]` in [`Cargo.toml`](../Cargo.toml), pinned in `Cargo.lock` | The host surface the contract relies on (CustomAccountInterface, Context, ContractContext) is quoted from this exact release in [SPEC §1.1](../SPEC.md#11-sdk-and-host-surface-this-is-built-on-soroban-sdk-27). The host-routed tests exercise `__check_auth` through the real Soroban host on this version. |
 | WASM target | **`wasm32v1-none`** | `targets` in [`rust-toolchain.toml`](../rust-toolchain.toml) | The only target the released contract builds for. The `release` workflow builds `--target wasm32v1-none`; provenance and the SHA-256 checksum are computed against that build. |
@@ -30,6 +30,31 @@ release?" without hunting through `Cargo.toml`, `rust-toolchain.toml`,
 | `stellar-cli` | **28.0.0** | `version` in [`.github/workflows/host-watch.yml`](../.github/workflows/host-watch.yml) | The CLI version CI installs for the live compatibility watch. Tooling claims in README, installation, deployment runbook, and incident evidence must name this version; update them in the same PR when the pin moves. |
 | Storage layout | see [Storage Rent and TTL](rent-and-ttl.md) and [SPEC §10](../SPEC.md) | contract state keys | Any change to the storage keys or their TTL handling is a breaking contract release (see the note in SECURITY.md about the absence of a per-event version field). |
 
+## MSRV coverage by crate
+
+The repository is not a cargo workspace: each crate below has its own
+`Cargo.toml` and `Cargo.lock`, so a `cargo` command at the root never compiles
+the nested ones. The `msrv` CI job therefore runs one set of checks per crate,
+all on the same `rust-version` derived from the root `Cargo.toml` — there is no
+second hardcoded version (issue #759).
+
+| Crate | Manifest | On the MSRV floor? | What the `msrv` job proves on 1.91.0 |
+|---|---|---|---|
+| root contract | [`Cargo.toml`](../Cargo.toml) | Yes | clippy (all targets/features), tests, release WASM build |
+| `tools/agent-tx` | [`tools/agent-tx/Cargo.toml`](../tools/agent-tx/Cargo.toml) | Yes | clippy (all targets/features), tests, release build |
+| `benches` | [`benches/Cargo.toml`](../benches/Cargo.toml) | Yes | clippy and tests over every benchmark binary (they link the contract with `testutils`) |
+| `fuzz` | [`fuzz/Cargo.toml`](../fuzz/Cargo.toml) | **No — intentionally outside** | nothing; cargo-fuzz requires a nightly compiler, which is pinned by date (`nightly-2026-12-01`) in `ci.yml` and `fuzz.yml` |
+
+Every crate still declares `rust-version = "1.91.0"` so `cargo` refuses an
+older compiler everywhere, including `fuzz`. The nested declarations must match
+the root field; `tests/msrv_matrix.rs` reads the manifests and the workflow and
+fails if they drift, or if a covered crate loses its `msrv` step.
+
+When a dependency raises the floor, bump the root `rust-version` and every
+nested `rust-version` in the same PR, then update this table, the MSRV row
+above, [CONTRIBUTING.md § Minimum supported Rust version](../CONTRIBUTING.md#minimum-supported-rust-version-msrv),
+and [SECURITY.md § Verified against](../SECURITY.md#verified-against).
+
 ## What changes with each component
 
 The matrix is not static; each row has a distinct blast radius. Reading it as a
@@ -38,7 +63,7 @@ routine and which are breaking. The table below separates them.
 
 | Component | Routine bump | Breaking change | Verify by |
 |---|---|---|---|
-| Rust MSRV | raise only when a dependency requires it, in the same PR as that dependency | never higher than the release channel | `msrv` CI job green |
+| Rust MSRV | raise only when a dependency requires it, in the same PR as that dependency (root and every nested `rust-version` together) | never higher than the release channel | `msrv` CI job green for the root, `tools/agent-tx`, and `benches` |
 | Rust toolchain | re-record the release hash; `wasm-reproducible` proves determinism | any channel change changes the released WASM hash | `wasm-reproducible` + `provenance.txt` |
 | `soroban-sdk` | re-verify SPEC §1.1 quotes; update SECURITY.md in the same PR | majors are isolated (dependabot separates them) because they can change the ABI | host-routed `integration_tests` |
 | WASM target | none — fixed for v1 | a target change is a new artifact, not an upgrade | release build + checksum |
