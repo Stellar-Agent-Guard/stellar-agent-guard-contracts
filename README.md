@@ -1217,6 +1217,10 @@ block a contributor can copy (see also
 [CONTRIBUTING.md](CONTRIBUTING.md#development-setup)):
 
 ```bash
+# Dependency policy: one run per lockfile (needs `cargo install --locked cargo-deny`)
+for crate in . tools/agent-tx benches fuzz; do
+  cargo deny --all-features --locked --manifest-path "$crate/Cargo.toml" --config deny.toml check
+done
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings   # -D warnings makes the Cargo.toml lint groups a gate
 cargo test
@@ -1244,7 +1248,7 @@ second run costs about 2 seconds on a warm `target` cache; a cold cache adds
 roughly two minutes of dependency compilation once (issue #121).
 
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
-format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
+dependency policy (root, `tools/agent-tx`, `benches`, `fuzz`) → format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
 (dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
 README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
 The unwrap/expect guard is a grep over the enforcement sources and has no separate
