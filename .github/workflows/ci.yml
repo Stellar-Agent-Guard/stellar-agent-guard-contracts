@@ -48,16 +48,47 @@ jobs:
             ~/.cargo/git
             target
             tools/agent-tx/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock', 'benches/Cargo.lock', 'fuzz/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-
             ${{ runner.os }}-cargo-
 
-      - name: Dependency security and license policy
+      # Issue #768: the root is not a workspace, so a root run never sees the
+      # nested lockfiles. Each cargo project gets its own step, all judged by the
+      # root deny.toml. `--locked` fails on a stale lockfile instead of checking a
+      # graph that is not the committed one. `!cancelled()` lets every graph
+      # report even when an earlier one fails; the job still fails.
+      # Keep this list in sync with dependency-risk.yml and CONTRIBUTING.md.
+      - name: Dependency security and license policy (root)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           rust-version: "1.85.0"
-          arguments: --all-features
+          manifest-path: Cargo.toml
+          arguments: --all-features --locked --config deny.toml
+
+      - name: Dependency security and license policy (tools/agent-tx)
+        if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: "1.85.0"
+          manifest-path: tools/agent-tx/Cargo.toml
+          arguments: --all-features --locked --config deny.toml
+
+      - name: Dependency security and license policy (benches)
+        if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: "1.85.0"
+          manifest-path: benches/Cargo.toml
+          arguments: --all-features --locked --config deny.toml
+
+      - name: Dependency security and license policy (fuzz)
+        if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          rust-version: "1.85.0"
+          manifest-path: fuzz/Cargo.toml
+          arguments: --all-features --locked --config deny.toml
 
       - name: Format check
         run: cargo fmt --check

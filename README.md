@@ -822,8 +822,11 @@ agent-tx preflight --guard C... --asset C... --to G... --amount 1100 --network t
 
 - `--rpc-url <url>` still overrides the endpoint for a custom or self-hosted node.
   Passing `--network` *and* `--rpc-url` together is an error that names both flags
-  rather than a silent precedence rule. A preset's own URL given through `--rpc-url`
-  is recognised, and gets that preset's passphrase.
+  rather than a silent precedence rule. An `https://` preset URL given through
+  `--rpc-url` is recognised and gets that preset's passphrase, including with an
+  explicit port `:443`, a path, or different host letter case. A non-default port
+  or a plaintext `http://` URL is a custom endpoint: it is not mapped to a named
+  network and requires `--network-passphrase`.
 - `--network-passphrase <phrase>` overrides the passphrase — for a local
   `stellar standalone` instance or a fork.
 - Selecting mainnet, by preset or by URL, prints a one-line reminder to stderr: this
@@ -1214,6 +1217,10 @@ block a contributor can copy (see also
 [CONTRIBUTING.md](CONTRIBUTING.md#development-setup)):
 
 ```bash
+# Dependency policy: one run per lockfile (needs `cargo install --locked cargo-deny`)
+for crate in . tools/agent-tx benches fuzz; do
+  cargo deny --all-features --locked --manifest-path "$crate/Cargo.toml" --config deny.toml check
+done
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings   # -D warnings makes the Cargo.toml lint groups a gate
 cargo test
@@ -1241,7 +1248,7 @@ second run costs about 2 seconds on a warm `target` cache; a cold cache adds
 roughly two minutes of dependency compilation once (issue #121).
 
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
-format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
+dependency policy (root, `tools/agent-tx`, `benches`, `fuzz`) → format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
 (dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
 README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
 The unwrap/expect guard is a grep over the enforcement sources and has no separate
