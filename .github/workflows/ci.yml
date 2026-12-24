@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Issue #748: release.yml calls this workflow so a release is gated by
+  # exactly this suite (ci + msrv + wasm-reproducible), not a hand-mirrored
+  # subset that can drift. Adding the trigger does not rename any job, so
+  # the required `ci` status check is unaffected.
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -48,6 +53,7 @@ jobs:
             ~/.cargo/git
             target
             tools/agent-tx/target
+            benches/target
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'tools/agent-tx/Cargo.lock', 'benches/Cargo.lock', 'fuzz/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}-
@@ -117,8 +123,13 @@ jobs:
       - name: Clippy (all + pedantic deny, all targets/features)
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      # Tee the output so the README claim audit below can reuse this run
+      # instead of rerunning the whole suite (issue #753). pipefail keeps
+      # tee from masking a test failure.
       - name: Unit + integration tests
-        run: cargo test
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee "${RUNNER_TEMP}/cargo-test-output.txt"
 
       # Issue #121: the shipped artifact is release-mode wasm, and release
       # codegen is not debug codegen — optimizations change panic paths and
@@ -165,7 +176,7 @@ jobs:
         run: bash scripts/check-wasm-panic-strings.sh
 
       - name: Verify README claims
-        run: scripts/verify-readme.sh
+        run: bash scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
 
       - name: Verify documentation reachability
         run: scripts/verify-docs-reachability.sh
@@ -199,6 +210,22 @@ jobs:
 
       - name: Agent submission tool build (tools/agent-tx)
         run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+
+      # benches/ is a separate cargo project (its own Cargo.toml and
+      # Cargo.lock), so none of the gates above see it and benchmark code
+      # can rot against contract API changes unnoticed (issue #745). Same
+      # treatment as tools/agent-tx: format, clippy, and compile/test via
+      # its manifest path. Keep in sync with CONTRIBUTING.md's local-gate
+      # block.
+      - name: Benchmarks format check (benches)
+        run: cargo fmt --manifest-path benches/Cargo.toml --check
+
+      - name: Benchmarks clippy (benches)
+        run: cargo clippy --manifest-path benches/Cargo.toml --all-targets -- -D warnings
+
+      - name: Benchmarks compile and test (benches)
+        run: cargo test --manifest-path benches/Cargo.toml
+
       # Nightly is pinned by date so the fuzz smoke is reproducible; the policy
       # is documented in rust-toolchain.toml. Keep this date in sync with
       # .github/workflows/fuzz.yml.

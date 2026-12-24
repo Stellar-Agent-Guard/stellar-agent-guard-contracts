@@ -106,7 +106,7 @@ stellar contract invoke \
 The agent wants to send 50 XLM to `treasury_address`. It builds and submits a transaction using `tools/agent-tx`:
 
 ```bash
-./target/release/agent-tx transfer \
+./tools/agent-tx/target/release/agent-tx transfer \
   --contract $CONTRACT_ID \
   --secret $AGENT_SECRET \
   --asset $XLM_CONTRACT_ADDRESS \
@@ -147,7 +147,7 @@ data:   { contract: <xlm>, fn_name: transfer, context_index: 0, revision: 1 }
 The agent now tries to send 200 XLM (amount 2_000_000_000, which is 200 × 10^7):
 
 ```bash
-./target/release/agent-tx transfer \
+./tools/agent-tx/target/release/agent-tx transfer \
   --contract $CONTRACT_ID \
   --secret $AGENT_SECRET \
   --asset $XLM_CONTRACT_ADDRESS \
@@ -178,7 +178,7 @@ The `reason` symbol `per_tx_cap_exceeded` is the stable identifier defined in [S
 The agent tries to send 10 XLM to `attacker_address`, which is not in `recipients`:
 
 ```bash
-./target/release/agent-tx transfer \
+./tools/agent-tx/target/release/agent-tx transfer \
   --contract $CONTRACT_ID \
   --secret $AGENT_SECRET \
   --asset $XLM_CONTRACT_ADDRESS \
@@ -206,7 +206,7 @@ The agent is prompted (e.g. by a prompt-injection attack) to call an arbitrary D
 
 ```bash
 # The contract is not in the policy's protocols list
-./target/release/agent-tx call --contract $CONTRACT_ID --target $DEX_CONTRACT -- swap ...
+./tools/agent-tx/target/release/agent-tx call --contract $CONTRACT_ID --target $DEX_CONTRACT -- swap ...
 ```
 
 **Inside `__check_auth`:**

@@ -70,7 +70,7 @@ This is an inherent property of the platform — see [Enforcement Scope](../enfo
 
 ## Self-calls
 
-The guard contract allows one self-call: `heartbeat`. Any other self-function (e.g., `set_policy` called through `__check_auth`) is blocked with `SelfFunctionNotAllowed`.
+The guard contract allows two self-calls: `heartbeat` and `self_lock`. Any other self-function (e.g., `set_policy` called through `__check_auth`) is blocked with `SelfFunctionNotAllowed`.
 
 ## Create-contract calls
 
