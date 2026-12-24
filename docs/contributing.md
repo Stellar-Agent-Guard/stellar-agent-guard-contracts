@@ -35,7 +35,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
 
 # README claim audit + docs link check + enforcement-scope drift check
-scripts/verify-readme.sh
+bash scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 scripts/check-enforcement-scope.sh
 
@@ -352,7 +352,7 @@ Run the following verification checks in order before submitting your pull reque
    ```bash
    ./scripts/check-spec-coverage.sh
    ```
-   Fails if any variant is absent from SPEC §4/§6, absent from or duplicated in the §7 enum listing, or absent/duplicated/drifting in the §7.1 mapping table.
+   Fails if any variant is absent from SPEC §4/§6, absent from or duplicated in the §7 enum listing, or absent/duplicated/drifting in the §7.1 mapping table. Runs in the `ci` job.
 
 2. **Decision-table drift check**:
    ```bash

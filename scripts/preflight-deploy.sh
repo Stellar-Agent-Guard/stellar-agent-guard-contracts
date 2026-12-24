@@ -72,12 +72,18 @@ require_value() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --guard)         require_value "$@"; GUARD="$2";                 shift 2 ;;
-        --network)       require_value "$@"; NETWORK="$2";               shift 2 ;;
-        --admin)         require_value "$@"; EXPECTED_ADMIN="$2";        shift 2 ;;
-        --policy-hash)   require_value "$@"; EXPECTED_POLICY_HASH="$2";  shift 2 ;;
-        --agent-pubkey)  require_value "$@"; EXPECTED_AGENT_PUBKEY="$2"; shift 2 ;;
-        --rpc-url)       require_value "$@"; RPC_URL="$2";               shift 2 ;;
+        --guard)
+            require_value "$@"; GUARD="$2"; shift 2 ;;
+        --network)
+            require_value "$@"; NETWORK="$2"; shift 2 ;;
+        --admin)
+            require_value "$@"; EXPECTED_ADMIN="$2"; shift 2 ;;
+        --policy-hash)
+            require_value "$@"; EXPECTED_POLICY_HASH="$2"; shift 2 ;;
+        --agent-pubkey)
+            require_value "$@"; EXPECTED_AGENT_PUBKEY="$2"; shift 2 ;;
+        --rpc-url)
+            require_value "$@"; RPC_URL="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,/^set/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
             exit 0
@@ -295,7 +301,7 @@ if [[ "$PAUSED" == "false" ]]; then
 elif [[ "$PAUSED" == "null" ]]; then
     skip "paused not in response"
 else
-    fail "paused: $PAUSED — run set_policy with paused:false (admin)"
+    fail "paused: $PAUSED — run 'resume' (admin) to clear the pause in place (legacy fallback: set_policy with paused:false)"
 fi
 
 if [[ "$HB_EXPIRED" == "false" || "$HB_EXPIRED" == "null" ]]; then

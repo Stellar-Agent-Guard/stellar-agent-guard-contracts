@@ -151,9 +151,9 @@ Also prove the agent can spend **within** the new policy, with a pre-flight that
 broadcasts:
 
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx preflight --guard <GUARD_ID> --asset <SAC_ID> \
+./tools/agent-tx/target/release/agent-tx preflight --guard <GUARD_ID> --asset <SAC_ID> \
   --to <RECIPIENT_G> --amount 1
 # exit 0 = admitted by the real __check_auth; exit 1 = blocked (reason printed); exit 2 = inconclusive
 ```
@@ -194,7 +194,7 @@ stellar contract invoke --id <GUARD_ID> --network testnet \
 
 # 2. Agent: sign the outbound transfer. The stellar CLI cannot sign auth entries whose
 #    address is a contract, so use the submission helper.
-agent-tx transfer --guard <GUARD_ID> --token <SAC_ID> \
+./tools/agent-tx/target/release/agent-tx transfer --guard <GUARD_ID> --token <SAC_ID> \
   --to <WITHDRAW_G> --amount <BALANCE>
 # → RESULT: ALLOWED (or BLOCKED with the reason, if the policy still does not match)
 

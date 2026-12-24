@@ -144,7 +144,7 @@ process.
 
 Full recipient/amount enforcement — spend caps, allowlists, per-transaction limits — is native and automatic for SAC token transfers (`transfer`/`transfer_from`), since these are the calls whose arguments the Soroban auth context exposes for inspection. For other Soroban contract calls made by the guarded account (arbitrary DEX/lending/protocol calls), the policy engine still enforces account-level gates — admin freeze, dead-man switch, pause, and the active window (`active_from` / `active_until`) — but per-call amount/recipient limits and rolling-window spend accounting are not applied to non-SAC calls; extending fine-grained enforcement to arbitrary calls is tracked as a v2 item, not implied as already covered. Full statement: [SPEC §2](SPEC.md#2-enforcement-scope--sac-token-calls-vs-every-other-soroban-call-required-framing) (canonical; this paragraph is kept word-for-word identical by `scripts/check-enforcement-scope.sh`). Elaborated with tables in [docs/enforcement-scope.md](docs/enforcement-scope.md).
 
-A SAC context is only classified as a transfer when the guarded account is the `from` party; `transfer_from` additionally requires the guarded account to be the `spender`. A context naming another party (even with the guard as `to`) is denied as `UnknownContract` and is never scored against the window. Party binding is specified in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
+A SAC context is only classified as a transfer when the guarded account is the `from` party for `transfer`; for `transfer_from`, the guarded account must be the `spender` (args[0] in SEP-41 order `(spender, from, to, amount)`), while the `from` holder is args[1]. A context naming another party (for example the guard only as `to`, or a `transfer_from` whose spender is not the guard) is denied as `UnknownContract` and is never scored against the window. Party binding is specified in [SPEC §6.2](SPEC.md#62-asset-sac-calls--fully-enforced).
 
 **Maximum exposure.** For a policy with `per_tx_cap = P`, `window_cap = W`, and
 `window_secs = S`: both disabled → balance-limited; per-tx only → `P` per call,
@@ -165,7 +165,7 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
-cargo test                                      # 353 tests, isolated (no network)
+cargo test                                      # full suite, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 #   summed across every test binary: 353 passed; 0 failed
@@ -185,12 +185,12 @@ successful [`set_policy`](#set-policy) is expected to emit
 `Event: EventPolicySet (event_policy_set)` — that section has the full command and
 its expected output.
 
-The `301` above is a claim CI checks, so it cannot rot silently here:
-`scripts/verify-readme.sh` runs `cargo test`, sums the `passed` counts, and fails when
-they differ from the `N tests` number stated in this README. When you add or remove
-tests, update that line **and** the [Testing & CI](#testing--ci) total in the same PR
-— the check reads every `N tests` claim in the file, so a second, stale number
-anywhere fails it too.
+The suite size is a claim CI checks, so it cannot rot silently here: the single
+`test-count` marker in [Testing & CI](#testing--ci) is the only number
+`scripts/verify-readme.sh` reads, and it fails when that marker differs from the
+summed `passed` counts of the test run (reusing CI's existing test output when
+given one). When you add or remove tests, update the marker and the totals in
+that paragraph in the same PR.
 
 ## Public functions
 
@@ -407,7 +407,8 @@ write that installs the new one; policy, window, heartbeat, freeze state, and
 ```rust
 pub fn heartbeat(env: Env)
 ```
-The only self-call the policy allows. A valid caller is the **registered agent key and
+One of the two self-calls the policy allows (`heartbeat` and `self_lock`); only
+`heartbeat` records liveness. A valid caller is the **registered agent key and
 nothing else**: `heartbeat` does `require_auth` on the contract itself, so it routes
 through `__check_auth`, which verifies the agent's Ed25519 signature over the auth
 payload. It records `LastHeartbeat = now` and emits `EventHeartbeat`. A heartbeat arriving
@@ -419,10 +420,10 @@ it — only an admin `set_policy` with a renewed window restores the account.
 The `stellar` CLI cannot invoke it, because it cannot sign Soroban auth entries whose
 address is a contract. Use the repo's submission helper instead:
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx heartbeat \
+./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
 ```
 
@@ -442,23 +443,25 @@ policy denial prints the `auth_checked` diagnostic reason. The estimate is
 guarantee of the eventual inclusion fee.
 
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx preflight \
+./tools/agent-tx/target/release/agent-tx preflight \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
   --amount 1100
-# BLOCKED (pre-broadcast, enforced simulation)
+# BLOCKED (pre-broadcast, guard auth_checked)
 # diagnostic event: auth_checked, blocked, per_tx_cap_exceeded
 # broadcast: no
 ```
 
 The example exceeds the fixture policy's `per_tx_cap: 1000`. Exit codes:
 `0` means signed simulation admitted the call, `1` means signed simulation
-blocked it, and `2` means the unsigned simulation was inconclusive. The secret
-is optional: without `AGENT_SECRET` the tool retrieves the
+blocked it, and `2` means the unsigned simulation was inconclusive. With
+`--expect-blocked`, `0` means only that the guard policy blocked the call: an
+admitted call, a non-policy rejection, or a transaction that fails on-chain exits
+`1`. The secret is optional: without `AGENT_SECRET` the tool retrieves the
 registered public key and estimates a fee, but cannot sign the custom-account
 authorization, so it cannot establish whether `__check_auth` will admit the
 transfer. The command above prompts without echo so the secret is not saved in
@@ -778,10 +781,10 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
 
 | Error Class / Code | What Happened | Exact Flag / Remediation | SPEC Ref / Notes |
 |---|---|---|---|
-| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher fee or use `--fee-multiplier <VAL>` (or bump resource fee / inclusion fee) to satisfy network pricing. | Stellar Core transaction pre-check |
+| `tx_insufficient_fee` / `insufficient` | The transaction inclusion fee or resource fee was lower than the network minimum or insufficient to cover the footprint. | Resubmit with a higher inclusion fee: `agent-tx` accepts `--inclusion-fee <stroops>`, and `stellar contract invoke` accepts `--inclusion-fee <stroops>` (the deprecated `--fee` is an alias). The resource fee comes from simulation; `stellar contract invoke` also accepts `--resource-fee <stroops>` to override it. | Stellar Core transaction pre-check |
 | `tx_bad_seq` / `seq` | Sequence number collision or mismatch. The source account sequence has advanced or needs a refresh. | Fetch the latest account sequence from RPC (`agent-tx` fetches this automatically on run) and resubmit with the correct sequence. | Stellar Core sequence check |
 | `tx_too_early` | Transaction precondition ledger bounds are not yet met (ledger time is before `min_ledger`). | Wait for the next ledger or check node time synchronization. | Preconditions check |
-| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | Increase the signature expiration ledger delta (`--sig-expiration-ledgers <VAL>`) and resubmit. | Signature expiration check |
+| `tx_late_expiration` | Transaction or signature expiration ledger has passed (`max_ledger` or `signature_expiration_ledger`). | No CLI flag sets this. `agent-tx` builds the expiration from the current ledger plus 10,000 ledgers, and `stellar contract invoke` derives it from the current ledger. Resubmit or re-run the command so a fresh expiration is built from the latest ledger; check the RPC endpoint is returning a current ledger. | Signature expiration check |
 
 ## Installation
 
@@ -794,8 +797,8 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
   `rustup toolchain install` once, or just run a `cargo` command and let rustup
   install it. Confirm with `rustc --version` (issue #67, see
   [Reproducible builds](#reproducible-builds)).
-- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 27.1.0) for deployment
-  and admin invocations
+- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 28.0.0, the version
+  pinned in `.github/workflows/host-watch.yml`) for deployment and admin invocations
 - **Network access** to a Soroban RPC endpoint for anything on-chain
 
 | Network | Endpoint |
@@ -824,8 +827,11 @@ agent-tx preflight --guard C... --asset C... --to G... --amount 1100 --network t
 
 - `--rpc-url <url>` still overrides the endpoint for a custom or self-hosted node.
   Passing `--network` *and* `--rpc-url` together is an error that names both flags
-  rather than a silent precedence rule. A preset's own URL given through `--rpc-url`
-  is recognised, and gets that preset's passphrase.
+  rather than a silent precedence rule. An `https://` preset URL given through
+  `--rpc-url` is recognised and gets that preset's passphrase, including with an
+  explicit port `:443`, a path, or different host letter case. A non-default port
+  or a plaintext `http://` URL is a custom endpoint: it is not mapped to a named
+  network and requires `--network-passphrase`.
 - `--network-passphrase <phrase>` overrides the passphrase — for a local
   `stellar standalone` instance or a fork.
 - Selecting mainnet, by preset or by URL, prints a one-line reminder to stderr: this
@@ -849,7 +855,7 @@ cargo build --release --target wasm32v1-none
 # submission helper (agent-tx: signs auth entries for the guard address; the
 # stellar CLI cannot — see "heartbeat" above)
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
-# → target/release/agent-tx
+# → tools/agent-tx/target/release/agent-tx
 ```
 
 Both builds are covered by the full local gate; the complete list of commands CI
@@ -901,10 +907,21 @@ Run exactly the same check locally:
 ```bash
 ./scripts/check-wasm-reproducible.sh
 # toolchain: rustc 1.99.0 …
+# cargo:     cargo 1.99.0 …
+# target:    wasm32v1-none
+# commit:    3f1c9ab
+# tree:      clean
 # build A: 3f1c…
 # build B: 3f1c…
 # OK: both builds produced 3f1c…
+# summary: commit=3f1c9ab… tree=clean sha256=3f1c… tied_to_commit=true status=reproducible
 ```
+
+The script first checks `git status --porcelain` and exits 3 on a dirty tree: a
+hash is evidence only when it is tied to a commit, so an uncommitted change
+must be committed or stashed before the result can be compared with a release.
+`--allow-dirty` runs the check anyway and reports `tree=dirty` with
+`tied_to_commit=false` — useful while iterating, never as provenance.
 
 Two honest caveats:
 
@@ -1200,6 +1217,7 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
+<!-- test-count: 353 -->
 353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
@@ -1210,22 +1228,27 @@ so a snippet that drifts from `PolicyConfig` fails CI (issue #710). Verified gre
 locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
 `cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
-is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
-fails if the number above drifts from reality, so adding tests means updating the
-quick-start comment and this paragraph in the same PR.
+is not a hand-maintained guess — the `test-count` marker above is the explicit
+claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
+and it fails if the marker drifts from the summed `passed` counts, so adding
+tests means updating the marker and this paragraph in the same PR.
 
 These are the commands CI runs, in the order the `ci` job runs them — the same
 block a contributor can copy (see also
 [CONTRIBUTING.md](CONTRIBUTING.md#development-setup)):
 
 ```bash
+# Dependency policy: one run per lockfile (needs `cargo install --locked cargo-deny`)
+for crate in . tools/agent-tx benches fuzz; do
+  cargo deny --all-features --locked --manifest-path "$crate/Cargo.toml" --config deny.toml check
+done
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings   # -D warnings makes the Cargo.toml lint groups a gate
 cargo test
 cargo test --release                                         # same suite under [profile.release] (issue #121)
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
-scripts/verify-readme.sh
+bash scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 shellcheck scripts/*.sh scripts/tests/*.sh
 ./scripts/run-shell-tests.sh                            # issue #761: scripts/*.sh argument/exit-code tests
@@ -1248,7 +1271,7 @@ second run costs about 2 seconds on a warm `target` cache; a cold cache adds
 roughly two minutes of dependency compilation once (issue #121).
 
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
-format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
+dependency policy (root, `tools/agent-tx`, `benches`, `fuzz`) → format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
 (dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
 README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
 The unwrap/expect guard is a grep over the enforcement sources and has no separate

@@ -76,8 +76,39 @@ fn load_schema() -> Validator {
     jsonschema::validator_for(&schema_json).expect("compile policy schema")
 }
 
+/// A documented `set_policy` payload plus whether the surrounding block is a
+/// deliberate failure case (an `InvalidConfig` example the schema is expected to
+/// reject, e.g. `window_cap > 0` with `window_secs == 0`).
+struct Example {
+    raw: String,
+    expects_rejection: bool,
+}
+
+/// Fenced code blocks in `markdown`, as `(block, is_failure_example)` pairs.
+fn fenced_blocks(markdown: &str) -> Vec<(&str, bool)> {
+    markdown
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .map(|block| (block, block.contains("InvalidConfig")))
+        .collect()
+}
+
 /// Every `--config '{...}'` payload in `markdown`, in file order.
-fn extract_configs(markdown: &str) -> Vec<String> {
+fn extract_examples(markdown: &str) -> Vec<Example> {
+    let mut examples = Vec::new();
+    for (block, expects_rejection) in fenced_blocks(markdown) {
+        for raw in configs_in(block) {
+            examples.push(Example {
+                raw,
+                expects_rejection,
+            });
+        }
+    }
+    examples
+}
+
+fn configs_in(markdown: &str) -> Vec<String> {
     const MARKER: &str = "--config '";
     let mut configs = Vec::new();
     let mut rest = markdown;
@@ -180,29 +211,34 @@ fn documented_set_policy_examples_are_complete_and_schema_valid() {
         let path = root().join(doc);
         let markdown = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let configs = extract_configs(&markdown);
+        let examples = extract_examples(&markdown);
         assert!(
-            !configs.is_empty(),
+            !examples.is_empty(),
             "{doc} contains no `set_policy --config '{{...}}'` example; the docs drift \
              check cannot guard a missing example"
         );
 
-        for (index, raw) in configs.iter().enumerate() {
+        for (index, example) in examples.iter().enumerate() {
             let label = format!("{doc} set_policy example #{}", index + 1);
-            let value: Value = serde_json::from_str(raw)
+            let value: Value = serde_json::from_str(&example.raw)
                 .unwrap_or_else(|error| panic!("{label} is not valid JSON: {error}"));
             assert_full_field_set(&value, &label);
 
-            let resolved: Value = serde_json::from_str(&substitute_placeholders(raw))
-                .unwrap_or_else(|error| panic!("{label} is not valid JSON: {error}"));
-            assert_schema_valid(&schema, &resolved, &label);
+            // Blocks that document an expected `InvalidConfig` verdict show a
+            // config the contract must reject, so schema validity does not apply
+            // to them; completeness still does.
+            if !example.expects_rejection {
+                let resolved: Value = serde_json::from_str(&substitute_placeholders(&example.raw))
+                    .unwrap_or_else(|error| panic!("{label} is not valid JSON: {error}"));
+                assert_schema_valid(&schema, &resolved, &label);
+            }
             total += 1;
         }
     }
 
     assert!(
         total >= 7,
-        "expected at least 6 documented set_policy examples across {EXAMPLE_DOCS:?}, found {total}"
+        "expected at least 7 documented set_policy examples across {EXAMPLE_DOCS:?}, found {total}"
     );
 }
 
@@ -210,12 +246,12 @@ fn documented_set_policy_examples_are_complete_and_schema_valid() {
 fn drift_check_rejects_an_example_missing_a_field() {
     let schema = load_schema();
     let markdown = fs::read_to_string(root().join("README.md")).expect("read README.md");
-    let raw = extract_configs(&markdown)
+    let example = extract_examples(&markdown)
         .into_iter()
         .next()
         .expect("README.md documents at least one set_policy example");
-    let mut value: Value =
-        serde_json::from_str(&substitute_placeholders(&raw)).expect("README example is valid JSON");
+    let mut value: Value = serde_json::from_str(&substitute_placeholders(&example.raw))
+        .expect("README example is valid JSON");
     value
         .as_object_mut()
         .expect("README example is a JSON object")
