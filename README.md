@@ -403,7 +403,8 @@ write that installs the new one; policy, window, heartbeat, freeze state, and
 ```rust
 pub fn heartbeat(env: Env)
 ```
-The only self-call the policy allows. A valid caller is the **registered agent key and
+One of the two self-calls the policy allows (`heartbeat` and `self_lock`); only
+`heartbeat` records liveness. A valid caller is the **registered agent key and
 nothing else**: `heartbeat` does `require_auth` on the contract itself, so it routes
 through `__check_auth`, which verifies the agent's Ed25519 signature over the auth
 payload. It records `LastHeartbeat = now` and emits `EventHeartbeat`. A heartbeat arriving
@@ -415,10 +416,10 @@ it — only an admin `set_policy` with a renewed window restores the account.
 The `stellar` CLI cannot invoke it, because it cannot sign Soroban auth entries whose
 address is a contract. Use the repo's submission helper instead:
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx heartbeat \
+./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
 ```
 
@@ -438,10 +439,10 @@ policy denial prints the `auth_checked` diagnostic reason. The estimate is
 guarantee of the eventual inclusion fee.
 
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx preflight \
+./tools/agent-tx/target/release/agent-tx preflight \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
@@ -792,8 +793,8 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
   `rustup toolchain install` once, or just run a `cargo` command and let rustup
   install it. Confirm with `rustc --version` (issue #67, see
   [Reproducible builds](#reproducible-builds)).
-- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 27.1.0) for deployment
-  and admin invocations
+- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 28.0.0, the version
+  pinned in `.github/workflows/host-watch.yml`) for deployment and admin invocations
 - **Network access** to a Soroban RPC endpoint for anything on-chain
 
 | Network | Endpoint |
@@ -850,7 +851,7 @@ cargo build --release --target wasm32v1-none
 # submission helper (agent-tx: signs auth entries for the guard address; the
 # stellar CLI cannot — see "heartbeat" above)
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
-# → target/release/agent-tx
+# → tools/agent-tx/target/release/agent-tx
 ```
 
 Both builds are covered by the full local gate; the complete list of commands CI
@@ -902,10 +903,21 @@ Run exactly the same check locally:
 ```bash
 ./scripts/check-wasm-reproducible.sh
 # toolchain: rustc 1.99.0 …
+# cargo:     cargo 1.99.0 …
+# target:    wasm32v1-none
+# commit:    3f1c9ab
+# tree:      clean
 # build A: 3f1c…
 # build B: 3f1c…
 # OK: both builds produced 3f1c…
+# summary: commit=3f1c9ab… tree=clean sha256=3f1c… tied_to_commit=true status=reproducible
 ```
+
+The script first checks `git status --porcelain` and exits 3 on a dirty tree: a
+hash is evidence only when it is tied to a commit, so an uncommitted change
+must be committed or stashed before the result can be compared with a release.
+`--allow-dirty` runs the check anyway and reports `tree=dirty` with
+`tied_to_commit=false` — useful while iterating, never as provenance.
 
 Two honest caveats:
 
