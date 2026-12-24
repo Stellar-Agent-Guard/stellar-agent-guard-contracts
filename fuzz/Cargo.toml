@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+# Declares the same floor as the root crate so `cargo` rejects an older
+# compiler here too, but the `msrv` job deliberately does NOT run this crate:
+# cargo-fuzz needs nightly (pinned by date in `.github/workflows/ci.yml` and
+# `fuzz.yml`). See docs/upgrade-compatibility.md (issue #759).
+rust-version = "1.91.0"
 
 [package.metadata]
 cargo-fuzz = true

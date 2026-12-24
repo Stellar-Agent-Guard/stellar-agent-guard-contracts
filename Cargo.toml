@@ -10,14 +10,17 @@ repository = "https://github.com/aigbagbobila/stellar-agent-guard-contracts"
 # This is the *tested* floor, not an aspiration: the `msrv` job in
 # .github/workflows/ci.yml reads this field, installs exactly that release
 # with the wasm target, and runs clippy + the test suite + the wasm build on
-# it. The floor is set by the dependency graph, not by preference —
-# `soroban-sdk` 27.0.6 declares `rust-version = "1.91.0"` itself. Declaring
-# 1.85 here (as this file did before issue #410) was untestable and would
-# have failed a contributor's very first `cargo build`.
+# it. The same job checks `tools/agent-tx` and `benches` on this floor; their
+# manifests declare the same `rust-version` (issue #759, pinned by
+# tests/msrv_matrix.rs). The floor is set by the dependency graph, not by
+# preference — `soroban-sdk` 27.0.6 declares `rust-version = "1.91.0"` itself.
+# Declaring 1.85 here (as this file did before issue #410) was untestable and
+# would have failed a contributor's very first `cargo build`.
 #
 # Bumping this field is a reviewed change, not a side effect: raise it in the
-# same PR as the dependency that requires it, and update README/docs plus
-# SECURITY.md's "Verified against" section together.
+# same PR as the dependency that requires it, update the nested
+# `rust-version` fields to match, and update README/docs plus SECURITY.md's
+# "Verified against" section together.
 rust-version = "1.91.0"
 publish = false
 

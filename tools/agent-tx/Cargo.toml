@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+# Same tested floor as the root crate (issue #759): the `msrv` CI job builds,
+# lints, and tests this crate on exactly this release. Keep it in step with
+# `rust-version` in the root Cargo.toml; tests/msrv_matrix.rs fails otherwise.
+rust-version = "1.91.0"
 description = "Preflight, sign, and submit Soroban txs for the stellar-agent-guard custom account"
 
 # The stellar CLI cannot sign Soroban auth entries for contract addresses

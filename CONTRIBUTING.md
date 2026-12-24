@@ -159,14 +159,29 @@ what changes what CI proves; there is no second hardcoded version to forget.
 output is version-sensitive, and one formatter authority avoids two
 contradictory definitions of "formatted" (issue #410).
 
+The same job covers the nested crates (issue #759). The root is not a
+workspace, so a root-only run never compiled them:
+
+| Crate | On the MSRV floor? | Checks |
+|---|---|---|
+| root contract | Yes | clippy, `cargo test`, wasm build |
+| `tools/agent-tx` | Yes | clippy, `cargo test`, release build |
+| `benches` | Yes | clippy over every bench binary |
+| `fuzz` | No — nightly-only | excluded; cargo-fuzz is pinned by date in `ci.yml`/`fuzz.yml` |
+
+Every crate declares the same `rust-version`, so `cargo` refuses an older
+compiler in each project. `tests/msrv_matrix.rs` fails if a nested
+`rust-version` drifts from the root or if a covered crate loses its `msrv` step.
+
 The floor comes from the dependency graph, not from preference: `soroban-sdk`
 27.0.6 itself declares `rust-version = "1.91.0"`. If a dependency bump needs a
 newer compiler:
 
-1. Raise `rust-version` in the same PR as the bump — never as a drive-by — and
-   say why in the PR body.
+1. Raise `rust-version` in the root and every nested `Cargo.toml` in the same
+   PR as the bump — never as a drive-by — and say why in the PR body.
 2. Update every version claim: the `README.md` badge, `docs/installation.md`,
-   and this section.
+   this section, and the coverage table in
+   [`docs/upgrade-compatibility.md`](docs/upgrade-compatibility.md#msrv-coverage-by-crate).
 3. Update [`SECURITY.md` § Verified against](SECURITY.md#verified-against),
    because the security model is verified against a specific toolchain and
    SDK, not against "Rust" in general.
