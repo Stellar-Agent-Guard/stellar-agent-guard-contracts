@@ -25,9 +25,12 @@ cd stellar-agent-guard-contracts
 # CI section, and the workflow in the same PR.
 
 # 1. Dependency security and license policy
-# Install cargo-deny once, then check dependencies against deny.toml.
+# Install cargo-deny once, then check every lockfile against deny.toml
+# (see "Dependency policy coverage" below).
 cargo install --locked cargo-deny
-cargo deny check
+for crate in . tools/agent-tx benches fuzz; do
+  cargo deny --all-features --locked --manifest-path "$crate/Cargo.toml" --config deny.toml check
+done
 
 # 2. Format check
 cargo fmt --check
@@ -38,9 +41,10 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 # 4. Unit + integration tests
 cargo test
-#    Adding or removing tests? Update the "N tests" count in README.md (Quick
-#    Start and Testing & CI) in the same PR. scripts/verify-readme.sh sums the
-#    `test result: ok. N passed` lines and fails CI if the README disagrees.
+#    Adding or removing tests? Update the single `<!-- test-count: N -->`
+#    marker and the totals in README.md's Testing & CI section in the same
+#    PR. scripts/verify-readme.sh parses only that marker, sums the
+#    `test result: ok. N passed` lines, and fails CI if they disagree.
 
 # 4b. The same suite under the release profile (issue #121). The shipped
 #     artifact is release-mode wasm, so CI runs `cargo test --release` as well:
@@ -74,6 +78,14 @@ cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check
 cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path tools/agent-tx/Cargo.toml
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+
+# 10. benches/ is likewise a separate cargo project (its own Cargo.toml and
+#     Cargo.lock), so steps 1-8 never see it and benchmark code can rot
+#     against contract API changes unnoticed. CI formats, lints, and
+#     compiles/tests it explicitly (issue #745); run the same here.
+cargo fmt --manifest-path benches/Cargo.toml --check
+cargo clippy --manifest-path benches/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path benches/Cargo.toml
 ```
 
 Two CI jobs sit outside the `ci` job and are not merge requirements. Run the
@@ -90,6 +102,33 @@ One CI step has no separate command: the **unwrap/expect guard** greps
 `src/window.rs` for `.unwrap(`/`.expect(`, and fails the job if it finds any
 (see Coding Standards item 1). Keep that rule in mind while editing enforcement
 code; CI enforces it even if no test catches it.
+
+### Dependency policy coverage
+
+The repository root is not a cargo workspace: each crate below is its own cargo
+project with its own `Cargo.lock`, so `cargo deny check` at the root says nothing
+about the others. Both the blocking gate (`.github/workflows/ci.yml`, job `ci`)
+and the weekly non-blocking report (`.github/workflows/dependency-risk.yml`) run
+cargo-deny once per crate, all against the root [`deny.toml`](deny.toml):
+
+| Crate | Lockfile | Why it is covered |
+|---|---|---|
+| root contract | `Cargo.lock` | The shipped contract and its tests |
+| `tools/agent-tx` | `tools/agent-tx/Cargo.lock` | Signs and submits guard authorization entries |
+| `benches` | `benches/Cargo.lock` | Runs on contributor machines |
+| `fuzz` | `fuzz/Cargo.lock` | Runs in CI and on contributor machines |
+
+No committed lockfile is excluded. Every run checks advisories, bans, licenses,
+and sources with all features enabled, and `--locked` rejects a lockfile that no
+longer matches its manifest.
+
+- **Fixing a finding:** update the affected lockfile, for example
+  `cargo update --manifest-path fuzz/Cargo.toml -p serde_json`. Updating the root
+  lockfile does not update the nested ones. Add a `deny.toml` exception only when
+  no fixed version is reachable, with a reason and a review date.
+- **Adding a crate with its own `Cargo.lock`:** add it to the steps and cache key
+  in `ci.yml`, the loop and cache key in `dependency-risk.yml`, the command above,
+  and this table.
 
 ### Release-mode integration tests (issue #605)
 
@@ -436,7 +475,7 @@ Adding a new denial reason touches at least five places across the repository: t
    - Add host-routed integration test in `src/integration_tests.rs` asserting the exact reason string.
 
 ### Verification Commands
-- **Deny-list CI check**: `./scripts/check-spec-coverage.sh` (validates coverage in SPEC §4/§6, the §7 enum, and the §7.1 mapping table's codes and reason symbols).
+- **Deny-list CI check**: `./scripts/check-spec-coverage.sh` (validates coverage in SPEC §4/§6, the §7 enum, and the §7.1 mapping table's codes and reason symbols). Runs in the `ci` job.
 - **Decision-table drift check**: `cargo test --test decision_table` (ensures `decision-table.json`, SPEC §4, and engine agree).
 - **Auth-checked vocabulary check**: `cargo test --test auth_checked_vocabulary` (verifies `auth-checked-vocabulary.json` coverage).
 - **Discriminant stability check**: `cargo test error_code_discriminant_stability_spec_7`.

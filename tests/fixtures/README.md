@@ -79,10 +79,10 @@ expiration; the guard's own `__check_auth` ignores nonces, per SPEC §6). The
 collision argument is on `auth_nonce` in `tools/agent-tx/src/main.rs`. The runs
 below predate this and used the tx sequence as the nonce.
 
-`agent-tx transfer-from` now builds `transfer_from(from, guard, to, amount)` with
-the guard as spender and preserves the token contract's exact argument order.
-This path is not demonstrated by the live fixtures: no allowance transaction
-was run or verified for the deployed testnet token.
+`agent-tx transfer-from` now builds `transfer_from(guard, from, to, amount)` in
+SEP-41 order with the guard as spender (args[0]) and `--from` as the allowance
+holder (args[1]). This path is not demonstrated by the live fixtures: no
+allowance transaction was run or verified for the deployed testnet token.
 
 ## How to read the blocks
 

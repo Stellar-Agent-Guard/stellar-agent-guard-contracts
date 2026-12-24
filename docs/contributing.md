@@ -348,7 +348,7 @@ Run the following verification checks in order before submitting your pull reque
    ```bash
    ./scripts/check-spec-coverage.sh
    ```
-   Fails if any variant is absent from SPEC §4/§6, absent from or duplicated in the §7 enum listing, or absent/duplicated/drifting in the §7.1 mapping table.
+   Fails if any variant is absent from SPEC §4/§6, absent from or duplicated in the §7 enum listing, or absent/duplicated/drifting in the §7.1 mapping table. Runs in the `ci` job.
 
 2. **Decision-table drift check**:
    ```bash

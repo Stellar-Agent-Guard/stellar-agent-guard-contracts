@@ -320,8 +320,12 @@ To verify what a deployment contains:
 ## Release artifact verification
 
 Every tagged release (`v*`) publishes four assets, built only after the full
-gate suite (format, clippy, tests) went green — a failed gate blocks the
-release (see `.github/workflows/release.yml`):
+CI gate suite went green — the release workflow calls `.github/workflows/ci.yml`
+as a reusable workflow (dependency policy, format, unwrap guard, clippy,
+dev + release tests, fixture vocabulary, docs, wasm size/panic checks,
+README/docs/enforcement audits, agent-tx and benches gates, fuzz smoke, MSRV,
+and wasm reproducibility) plus the crate-version/tag check, and a failed gate
+blocks the release (see `.github/workflows/release.yml`):
 
 - `stellar_agent_guard_contracts.wasm` — the deployable contract build.
 - `stellar_agent_guard_contracts.wasm.sha256` — its SHA-256 checksum.
