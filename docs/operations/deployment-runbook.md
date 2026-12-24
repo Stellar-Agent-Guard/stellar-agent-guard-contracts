@@ -2,7 +2,8 @@
 
 The ordered sequence for deploying Stellar Agent Guard: **build → upload → create →
 initialize → install a policy → verify with `status()`**. It is written for the raw
-`stellar` CLI (verified against `stellar-cli` 27.1.0). Sibling repositories
+`stellar` CLI (verified against `stellar-cli` 28.0.0, the version pinned in
+`.github/workflows/host-watch.yml`). Sibling repositories
 (`stellar-agent-guard-sdk`, `stellar-agent-guard-dashboard`) are out of scope.
 
 > **The guard is a custom account, not an ordinary contract.** After `initialize`, the
@@ -20,7 +21,7 @@ the steps in order and record each output.
 
 - [ ] The pinned Rust toolchain and the `wasm32v1-none` target (`rust-toolchain.toml`;
       `rustup` installs it from a clone — confirm with `rustc --version`).
-- [ ] `stellar-cli` 22+ and an RPC endpoint (`testnet`, `futurenet`, or mainnet — this
+- [ ] `stellar-cli` 22+ (verified against 28.0.0) and an RPC endpoint (`testnet`, `futurenet`, or mainnet — this
       contract is **unaudited**; do not put real funds on mainnet).
 - [ ] A funded `deployer` identity for upload/create, and the **admin** identity whose
       address will be installed. `initialize` and `set_policy` must be signed by the admin,
@@ -192,9 +193,14 @@ and `heartbeat_expires_at` is `null` (or absent) regardless of silence.
 Before handing the guard over to the agent loop, run the automated preflight
 script. It calls `agent-tx verify` internally (read-only, no secrets) and
 checks network reachability, the contract address, the installed policy hash,
-and the registered admin signer in one pass:
+and the registered admin signer in one pass. The script expects `agent-tx` on
+`PATH`; build it from the repository root and add the build directory to
+`PATH` first:
 
 ```bash
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+export PATH="$PWD/tools/agent-tx/target/release:$PATH"
+
 ./scripts/preflight-deploy.sh \
     --guard      <GUARD_ID>          \
     --network    testnet             \
@@ -257,7 +263,7 @@ changed (every field, including `paused`, is part of the digest).
 | `initialized: false`, `admin: null` | `initialize` never landed. | Do **not** redeploy: re-run step 4 against `<GUARD_ID>` and re-check. |
 | `agent_pubkey` is not `<AGENT_PUBKEY_HEX>` | The guard was initialized with a different agent key (wrong hex, or another deployment's key). | Stop the agent loop. Rotate the key through [`docs/key-rotation.md`](../key-rotation.md); a key change is admin-authorized and audited. |
 | `policy_hash: "e3b0c4…b855"` (`NO_POLICY_DIGEST`) or `has_policy: false` | No policy is installed — the account is default-deny. | Re-run step 5. The agent is safe (it can spend nothing) but cannot operate. |
-| `paused: true` | The policy's kill switch is on. | `set_policy` with `paused: false` (admin). Re-check the hash afterwards — pausing changes it. |
+| `paused: true` | The policy's kill switch is on. | Call `resume()` (admin) to flip `paused` back to `false` in place, preserving every other field and the rolling window. `set_policy` with `paused: false` is the legacy fallback (it replaces the whole configuration). Re-check the hash afterwards — pausing changes it. |
 | `admin_frozen: true` | An admin `freeze` is in effect. | `unfreeze` (admin); a heartbeat cannot clear an admin freeze. |
 | `heartbeat_expired: true` | The dead-man switch fired (grace elapsed with no heartbeat). | Start the agent heartbeat loop **first**, then `unfreeze` (admin). |
 | `outside_active_window: true` | `active_from`/`active_until` does not cover ledger time. | `set_policy` with a renewed window (admin). |
