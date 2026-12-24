@@ -33,6 +33,7 @@ jobs:
       # a moving compiler and silently override the file, which is exactly the
       # drift issue #67 removes.
       - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        id: pinned-toolchain
         run: |
           set -euo pipefail
           channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
@@ -44,6 +45,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update \
             --target wasm32v1-none --component clippy --component rustfmt
           rustc --version
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -65,10 +67,19 @@ jobs:
       # graph that is not the committed one. `!cancelled()` lets every graph
       # report even when an earlier one fails; the job still fails.
       # Keep this list in sync with dependency-risk.yml and CONTRIBUTING.md.
+      #
+      # Issue #749: each step below used to carry its own hardcoded compiler
+      # (`rust-version: "1.85.0"`), which was both below the 1.91.0 MSRV and a
+      # second version declaration beside the pin. Dependency policy is judged
+      # here by the compiler that builds the rest of this job, so every input is
+      # the channel read from rust-toolchain.toml above (currently 1.99.0) —
+      # one pin, one place, same rule as the install step. The declared MSRV
+      # floor is proven separately by the `msrv` job, which reads
+      # `rust-version` from Cargo.toml; this job deliberately runs on the pin.
       - name: Dependency security and license policy (root)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -76,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: tools/agent-tx/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -84,7 +95,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: benches/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -92,7 +103,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: fuzz/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
