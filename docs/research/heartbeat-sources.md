@@ -29,12 +29,9 @@ new, long-lived authority?**
 
 - `heartbeat()` self-calls `require_auth(env.current_contract_address())`, so it routes
   through `__check_auth` and is verified against the single registered `AgentPubkey`.
-- `__check_auth` already distinguishes a self-call from every other call:
-  `parse_call_with_symbols` classifies a context whose contract is the guarded account as
-  `ParsedCall::SelfCall { fname }`, and the `ParsedCall::SelfCall` match arm in
-  `decide_inner` admits only `heartbeat` and `self_lock` (SPEC §6.1). `self_lock` only sets
-  `AdminFrozen` and moves no funds; any other self-function is blocked with
-  `SelfFunctionNotAllowed`.
+- `__check_auth` already distinguishes a heartbeat self-call from every other call:
+  `ParsedCall::SelfCall { fname }` is matched at `src/engine.rs:194` and only `heartbeat`
+  (the liveness update) and `self_lock` are permitted as self-calls.
 - The registered signer is `type Signature = BytesN<64>` — **exactly one key**. Registering a
   distinct heartbeat key therefore requires multi-key support, which is v2 (#2, refined in
   [Multi-Sig Threshold Models](multi-sig-threshold-models.md)).

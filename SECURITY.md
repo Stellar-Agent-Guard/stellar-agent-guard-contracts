@@ -212,6 +212,11 @@ touches custom-account dispatch, authorization contexts, or `__check_auth`):
   security model is not implied, but the released WASM hash changes when the
   build channel changes, so treat the artifact as a new release (the
   reproducibility job and `provenance.txt` cover that separately).
+- **`stellar-cli` changes:** the CLI pin lives in the `version` input of
+  [`.github/workflows/host-watch.yml`](.github/workflows/host-watch.yml). When it
+  moves, update the version claims in `README.md`, `docs/installation.md`, the
+  deployment runbook, and the incident-evidence docs, and keep
+  [docs/upgrade-compatibility.md](docs/upgrade-compatibility.md) in sync.
 
 **Absence of an explicit version is itself the signal:** if this section does
 not name the protocol and SDK you are deploying, treat the model as unverified

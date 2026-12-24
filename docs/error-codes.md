@@ -41,7 +41,7 @@ variant name or symbol, or if a public error is missing or listed twice.
 | 25 | `FunctionNotAllowed` | `function_not_allowed` | The protocol function is not allowlisted. |
 | 32 | `AssetFnNotAllowed` | `asset_fn_not_allowed` | The asset function used is not a supported SAC transfer function. |
 | 26 | `UnknownContract` | `unknown_contract` | The contract is unknown to the policy; unknown contracts are denied. |
-| 27 | `SelfFunctionNotAllowed` | `self_function_not_allowed` | A guard self-call outside the fixed [SPEC §6.1](../SPEC.md#61-self-calls) allowlist (`heartbeat`, `self_lock`) was attempted. |
+| 27 | `SelfFunctionNotAllowed` | `self_function_not_allowed` | A guard self-call other than the agent `heartbeat` or `self_lock` was attempted. |
 | 28 | `CreateContractNotAllowed` | `create_contract_not_allowed` | Contract creation is never authorized by this account. |
 | 29 | `RecipientBlocked` | `recipient_blocked` | The recipient is on the policy blocklist. |
 | 30 | `ProtocolCallRateExceeded` | `protocol_call_rate_exceeded` | The protocol call rate limit in the rolling window is exhausted. |

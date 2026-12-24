@@ -8,7 +8,7 @@ If the agent stops operating (lost key, dead process, operator disappearance), t
 
 ### Heartbeat
 
-The `heartbeat()` function is the agent's liveness signal. It records `LastHeartbeat = now` and emits an `EventHeartbeat`. It is admitted through the fixed self-call allowlist in [SPEC §6.1](../../SPEC.md#61-self-calls), which also admits `self_lock`; any other self-function is blocked with `SelfFunctionNotAllowed` (see [heartbeat](../functions/heartbeat.md)).
+The `heartbeat()` function is the agent's liveness signal. It records `LastHeartbeat = now` and emits an `EventHeartbeat`. It is one of the two self-calls the policy allows; the other is `self_lock`, which does not update the liveness clock (see [heartbeat](../functions/heartbeat.md)).
 
 ### Grace period
 

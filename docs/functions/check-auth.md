@@ -78,7 +78,7 @@ For other calls, the arguments are not interpretable — see [Enforcement Scope]
 | `ProtocolNotAllowed` | 24 | Call to non-allowlisted contract |
 | `FunctionNotAllowed` | 25 | Function not in protocol's allowlist |
 | `UnknownContract` | 26 | Contract not in assets or protocols |
-| `SelfFunctionNotAllowed` | 27 | Self-call outside the fixed §6.1 allowlist |
+| `SelfFunctionNotAllowed` | 27 | Self-call to a function other than `heartbeat` or `self_lock` |
 | `CreateContractNotAllowed` | 28 | Contract creation denied in v1 |
 | `RecipientBlocked` | 29 | Transfer to an explicitly blocked recipient |
 | `ProtocolCallRateExceeded` | 30 | Protocol call rate limit exceeded |

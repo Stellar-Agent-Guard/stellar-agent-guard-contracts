@@ -23,7 +23,7 @@ Classify each context into one of a closed set — self-call, asset transfer,
 asset-other-function, allowlisted protocol, contract creation, or unknown — and
 admit only the paths that are explicitly configured:
 
-- Self-calls: only the fixed §6.1 self-call allowlist is admitted (`heartbeat`, later joined by `self_lock` in issue #306).
+- Self-calls: only `heartbeat` is admitted (later extended to `heartbeat` and `self_lock` by SPEC §6.1 and issue #306).
 - SAC `transfer` / `transfer_from` on an allowlisted asset: recipient,
   per-transaction, and rolling-window checks apply.
 - Other functions on an allowlisted SAC: blocked.
