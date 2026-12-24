@@ -312,33 +312,33 @@ Ed25519 signatures through the Soroban host auth flow). `W` = `src/window.rs` (l
 
 | key | test | file:line | layer |
 |---|---|---|---|
-| `E-1` | `no_policy_is_default_deny` | [`src/engine.rs:353`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L353) | unit |
-| `E-2` | `allowed_transfer_admits_to_window` | [`src/engine.rs:363`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L363) | unit |
-| `E-3` | `per_tx_cap_enforced` | [`src/engine.rs:376`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L376) | unit |
-| `E-4` | `recipient_allowlist_enforced_and_escaped` | [`src/engine.rs:389`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L389) | unit |
-| `E-5` | `unlisted_asset_is_unknown_contract` | [`src/engine.rs:405`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L405) | unit |
-| `E-6` | `window_cap_blocks_across_transactions_and_rolls_over` | [`src/engine.rs:416`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L416) | unit |
-| `E-7` | `window_checks_all_contexts_before_commit` | [`src/engine.rs:455`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L455) | unit |
-| `E-8` | `protocol_and_function_allowlists` | [`src/engine.rs:472`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L472) | unit |
-| `E-9` | `account_gates_order_beats_calls` | [`src/engine.rs:523`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L523) | unit |
-| `E-10` | `heartbeat_allowed_but_expired_blocked_even_for_heartbeat` | [`src/engine.rs:575`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L575) | unit |
-| `E-11` | `other_self_function_rejected` | [`src/engine.rs:601`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L601) | unit |
-| `E-12` | `heartbeat_expiry_and_active_window_both_firing_reports_heartbeat_expired` | [`src/engine.rs:1463`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1463) | unit |
-| `E-13` | `mixed_multi_context_batch_reports_the_first_failing_context` | [`src/engine.rs:2363`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2363) | unit |
-| `I-4` | `allowed_transaction_succeeds` | [`src/integration_tests.rs:396`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L396) | on-chain |
-| `I-7` | `no_policy_is_default_deny_on_chain` | [`src/integration_tests.rs:495`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L495) | on-chain |
-| `I-8` | `per_tx_cap_violation_blocked_without_window_effect` | [`src/integration_tests.rs:504`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L504) | on-chain |
-| `I-9` | `rolling_window_cap_blocks_and_recovers_after_expiry` | [`src/integration_tests.rs:521`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L521) | on-chain |
-| `I-10` | `recipient_allowlist_blocked` | [`src/integration_tests.rs:538`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L538) | on-chain |
-| `I-11` | `allow_any_recipient_escape_hatch_still_capped` | [`src/integration_tests.rs:549`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L549) | on-chain |
-| `I-12` | `dead_man_switch_freeze_and_admin_reversal` | [`src/integration_tests.rs:562`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L562) | on-chain |
-| `I-13` | `admin_freeze_blocks_immediately_and_unfreeze_restores` | [`src/integration_tests.rs:590`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L590) | on-chain |
-| `I-18` | `revoke_policy_is_instant_default_deny` | [`src/integration_tests.rs:757`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L757) | on-chain |
-| `I-19` | `error_and_block_reason_round_trip` | [`src/integration_tests.rs:771`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L771) | on-chain |
-| `I-20` | `contract_creation_denied_through_real_host_path` | [`src/integration_tests.rs`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs) | on-chain |
-| `I-21` | `unfreeze_does_not_clear_outside_active_window_until_set_policy` | [`src/integration_tests.rs:5407`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L5407) | on-chain |
-| `W-1` | `window_is_genuinely_rolling` | [`src/window.rs:158`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L158) | unit |
-| `W-4` | `exact_boundary_semantics` | [`src/window.rs:170`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L170) | unit |
+| `E-1` | `no_policy_is_default_deny` | [`src/engine.rs:1062`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1062) | unit |
+| `E-2` | `allowed_transfer_admits_to_window` | [`src/engine.rs:1147`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1147) | unit |
+| `E-3` | `per_tx_cap_enforced` | [`src/engine.rs:1366`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1366) | unit |
+| `E-4` | `recipient_allowlist_enforced_and_escaped` | [`src/engine.rs:1406`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1406) | unit |
+| `E-5` | `unlisted_asset_is_unknown_contract` | [`src/engine.rs:1659`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1659) | unit |
+| `E-6` | `window_cap_blocks_across_transactions_and_rolls_over` | [`src/engine.rs:1736`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1736) | unit |
+| `E-7` | `window_checks_all_contexts_before_commit` | [`src/engine.rs:1780`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1780) | unit |
+| `E-8` | `protocol_and_function_allowlists` | [`src/engine.rs:1939`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1939) | unit |
+| `E-9` | `account_gates_order_beats_calls` | [`src/engine.rs:2180`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2180) | unit |
+| `E-10` | `heartbeat_allowed_but_expired_blocked_even_for_heartbeat` | [`src/engine.rs:2430`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2430) | unit |
+| `E-11` | `other_self_function_rejected` | [`src/engine.rs:2566`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2566) | unit |
+| `E-12` | `heartbeat_expiry_and_active_window_both_firing_reports_heartbeat_expired` | [`src/engine.rs:2270`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2270) | unit |
+| `E-13` | `mixed_multi_context_batch_reports_the_first_failing_context` | [`src/engine.rs:3262`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L3262) | unit |
+| `I-4` | `allowed_transaction_succeeds` | [`src/integration_tests.rs:2196`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2196) | on-chain |
+| `I-7` | `no_policy_is_default_deny_on_chain` | [`src/integration_tests.rs:2402`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2402) | on-chain |
+| `I-8` | `per_tx_cap_violation_blocked_without_window_effect` | [`src/integration_tests.rs:2429`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2429) | on-chain |
+| `I-9` | `rolling_window_cap_blocks_and_recovers_after_expiry` | [`src/integration_tests.rs:2478`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2478) | on-chain |
+| `I-10` | `recipient_allowlist_blocked` | [`src/integration_tests.rs:2900`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2900) | on-chain |
+| `I-11` | `allow_any_recipient_escape_hatch_still_capped` | [`src/integration_tests.rs:3072`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3072) | on-chain |
+| `I-12` | `dead_man_switch_freeze_and_admin_reversal` | [`src/integration_tests.rs:3239`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3239) | on-chain |
+| `I-13` | `admin_freeze_blocks_immediately_and_unfreeze_restores` | [`src/integration_tests.rs:3534`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3534) | on-chain |
+| `I-18` | `revoke_policy_is_instant_default_deny` | [`src/integration_tests.rs:4714`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L4714) | on-chain |
+| `I-19` | `error_and_block_reason_round_trip` | [`src/integration_tests.rs:5016`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L5016) | on-chain |
+| `I-20` | `contract_creation_denied_through_real_host_path` | [`src/integration_tests.rs:7607`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L7607) | on-chain |
+| `I-21` | `unfreeze_does_not_clear_outside_active_window_until_set_policy` | [`src/integration_tests.rs:7683`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L7683) | on-chain |
+| `W-1` | `window_is_genuinely_rolling` | [`src/window.rs:873`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L873) | unit |
+| `W-4` | `exact_boundary_semantics` | [`src/window.rs:887`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L887) | unit |
 
 `E-*` and `I-*` keys are allocated in the order tests were added to this map, and they are
 **append-only**: a new pin takes the next free number rather than re-sorting the coverage cells
@@ -348,10 +348,11 @@ hold many unindexed tests between the numbered ones. Gaps in the `I-*` sequence 
 pin no matrix cell — they cover lifecycle, key rotation, heartbeat gas, the event audit, and the
 agent-loop simulation.
 
-The `file:line` column is a point-in-time snapshot and drifts as both files grow; older rows have
-not been re-pointed every time a test landed above them. **The test name is the authoritative
-locator** — `grep -n "fn <name>" src/engine.rs` is always right, the line number is usually
-right, and neither can ever contradict what [Table 2](#3-table-2--coverage-map) claims.
+The `file:line` column is a point-in-time snapshot that can drift as both files grow; the rows
+above were last re-pointed against the test definitions on `main` (issue #736). **The test name
+is the authoritative locator** — `grep -n "fn <name>" src/engine.rs` is always right, the line
+number is usually right, and neither can ever contradict what [Table 2](#3-table-2--coverage-map)
+claims.
 
 ### 5.1 Keeping this document honest
 
