@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-soroban-sdk = { version = "27", features = ["testutils"] }
+soroban-sdk = { version = "30", features = ["testutils"] }
 stellar-agent-guard-contracts = { path = "..", features = ["testutils"] }
 
 [[bin]]
