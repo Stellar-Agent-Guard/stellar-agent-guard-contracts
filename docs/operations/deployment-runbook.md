@@ -216,6 +216,24 @@ EXIT 1  One or more checks failed.
 EXIT 3  RPC transport failure — retry or check the endpoint.
 ```
 
+For a private RPC or local sandbox, use `--rpc-url` instead of `--network`.
+A custom endpoint that is not a known preset also needs `--network-passphrase`:
+
+```bash
+./scripts/preflight-deploy.sh \
+    --guard              <GUARD_ID> \
+    --rpc-url            http://127.0.0.1:8000/soroban/rpc \
+    --network-passphrase "Local Network ; 2026" \
+    --admin              <ADMIN_G>
+# → ✅  All checks passed. Safe to proceed.
+```
+
+The script forwards either `--network` or `--rpc-url` to `agent-tx verify`,
+never both, and keeps endpoint URLs and passphrases as single arguments.
+
+Tip: pass `--network` (not `--rpc-url`) for a named preset endpoint, because
+`agent-tx` pairs each preset URL with its network passphrase.
+
 The full option reference is in the script's `--help` output and in
 [`scripts/preflight-deploy.sh`](../../scripts/preflight-deploy.sh).
 
