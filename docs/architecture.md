@@ -60,7 +60,7 @@ Each `Context` in `auth_contexts` is classified independently by `parse_call`:
 
 ### 5. Per-kind enforcement
 
-**Asset transfers** (SAC `transfer`/`transfer_from` on allowlisted assets):
+**Asset transfers** (SAC `transfer`/`transfer_from` on allowlisted assets; `transfer_from` follows SEP-41 order `(spender, from, to, amount)` with the guard as spender):
 1. Recipient allowlist check (unless `allow_any_recipient`)
 2. Per-tx cap check
 3. Rolling window projection (existing total + amounts staged earlier in this request)

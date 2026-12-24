@@ -37,10 +37,14 @@ agent-tx status --guard C... --network futurenet
 
 - `--rpc-url <url>` points at a custom or self-hosted node instead. `--network` and
   `--rpc-url` together are rejected: they name two endpoints, and guessing which one
-  an operator meant is exactly the failure mode presets exist to remove. A URL that
-  *is* a preset endpoint is recognised, so `--rpc-url https://soroban.stellar.org`
-  still signs the mainnet payload. An unrecognized URL requires an explicit
-  `--network-passphrase`; the tool never guesses the network identity.
+  an operator meant is exactly the failure mode presets exist to remove. An
+  `https://` URL that *is* a preset endpoint is recognised, so `--rpc-url
+  https://soroban.stellar.org` still signs the mainnet payload. Host case, paths,
+  and an explicit default port (`:443`) do not change the match. A non-default
+  port or an `http://` URL is a custom endpoint, not a preset: plaintext HTTP does
+  not authenticate the endpoint, so it never selects a network's passphrase or
+  warning. An unrecognized URL requires an explicit `--network-passphrase`; the
+  tool never guesses the network identity.
 - `--network-passphrase <phrase>` overrides a preset passphrase or specifies the
   network identity for a custom node (for example, a local `stellar standalone`
   network or a fork). The resolved passphrase source is printed before submission.
@@ -81,11 +85,18 @@ agent-tx transfer --guard C... --token C... --to G... --amount 110 \
     --agent-secret "$AGENT_SECRET" --json
 ```
 
-Four shapes cover every run. An admitted decision, with the ledger the run
+These shapes cover every run. An admitted decision, with the ledger the run
 observed:
 
 ```json
 {"outcome":"allowed","ledger":4566285,"network":"testnet"}
+```
+
+A successful unsigned `check` simulation — well-formed and costed, but **not** a
+policy verdict because no auth entry or `__check_auth` evaluation occurred:
+
+```json
+{"outcome":"simulated","network":"testnet","auth_checked":false,"note":"unsigned simulation: no authorization entry or __check_auth evaluation occurred; this is not a policy verdict"}
 ```
 
 A transfer the policy rejected before broadcast, with the guard's own reason
@@ -121,7 +132,7 @@ guessed.
 
 Every example above is safe to copy as-is: the agent secret is passed by
 reference (`"$AGENT_SECRET"`) rather than written on the command line, and the
-object never contains the seed, an address, or a signature — only the five
+object never contains the seed, an address, or a signature — only the documented
 fields below. When pasting a real run into an issue or a report, the guard and
 recipient addresses and the `tx_hash` are public, but treat the surrounding
 `AGENT_TX_DEBUG` envelope as sensitive: it prints signed XDR, never the seed.
@@ -132,16 +143,20 @@ Optional fields are omitted when they do not apply — never sent as `null`.
 
 | Field | Type | Present | Meaning |
 |---|---|---|---|
-| `outcome` | string | always | `allowed` — the call was admitted. `blocked` — the policy rejected it. `failed` — the run produced no admission verdict, or its submission failed. |
+| `outcome` | string | always | `allowed` — the call was admitted. `blocked` — the policy rejected it. `simulated` — `check` simulated the unsigned call successfully; it is **not** a policy verdict. `failed` — the run produced no admission verdict, or its submission failed. |
 | `reason` | string | when `outcome` is `blocked` or `failed` | The policy reason symbol of the block, or the stable symbol naming the failure. |
 | `tx_hash` | string | once a transaction was broadcast | The hash to track: present from submission onward, including when it later failed or timed out. |
 | `ledger` | number | when the run queried one | The latest ledger sequence observed before the verdict or submission. `check` never queries one, so it is absent there. |
 | `network` | string | when the endpoint is a named preset | `testnet`, `futurenet` or `mainnet`. Omitted — not guessed — for a custom `--rpc-url` that matches no preset. |
+| `auth_checked` | boolean | on successful `check` | `false`: the unsigned simulation sent no authorization entry, so the guard's `__check_auth` never ran. |
+| `note` | string | on successful `check` | The plain-language caveat that no auth entry or `__check_auth` evaluation occurred and the result is not a policy verdict. |
 
 The field names are a stable contract for the agent runtime and the sibling
 SDK: an existing field is never renamed or retyped, and new fields may only be
 added (the cost-estimate issue #435 is expected to append fee fields under this
-same rule rather than inventing parallel names).
+same rule rather than inventing parallel names). `check` reports the new
+`simulated` outcome so an unsigned simulation cannot be mistaken for an
+`allowed` guard verdict.
 
 ### `reason` values
 
@@ -152,9 +167,15 @@ On a `blocked` run `agent-tx` reports the best reason available, in this order:
    [`tests/fixtures/auth-checked-vocabulary.json`](../../tests/fixtures/auth-checked-vocabulary.json)),
    which is what the enforced `preflight` / `transfer` / `heartbeat` paths
    return from `__check_auth`;
-2. the `auth_checked: <symbol>` tail of the simulation message;
-3. the RPC error code the failure arrived with (for example `simulation`);
-4. `unknown` — the response carried no symbol at all.
+2. the symbol in the simulation error message: the same event as the host's
+   event log prints it, or an `auth_checked: <symbol>` tail;
+3. the RPC error code the failure arrived with (for example `simulation`), or
+   an error string that is itself a symbol (`tx_insufficient_fee`);
+4. `unknown` — the response carried no readable symbol at all.
+
+Both response shapes are read: soroban-rpc's `result.error` string with
+top-level `result.events`, and the legacy `error` object with nested
+`error.data.events`. An event that does not decode is skipped, never fatal.
 
 On a `failed` run the symbol names the failure itself:
 
@@ -185,8 +206,8 @@ them treats as success:
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Admitted, or a policy block that `--expect-blocked` expected. |
-| `1` | Blocked by policy, rejected pre-broadcast, or `failed` (`expect_block_unmet`, `submission_failed`, `tx_failed`, `timeout`); also a usage error, in both modes. |
+| `0` | Admitted without `--expect-blocked`; with it, only a verified guard `auth_checked` policy block. |
+| `1` | Blocked by policy, rejected pre-broadcast, or `failed` (`expect_block_unmet`, `submission_failed`, `tx_failed`, `timeout`) — with or without `--expect-blocked`, which only turns a policy block into `0`; also a usage error, in both modes. |
 | `2` | `preflight` without an agent secret: admission is inconclusive (`unsigned_simulation`). |
 | `3` | RPC timeout, transport, or HTTP failure. |
 | `4` | JSON-RPC rejection or an invalid RPC response. |
@@ -198,33 +219,53 @@ transport failure rather than as an absent verdict.
 
 ## Read-only diagnostics
 
-Read the guard's current state without simulation or submission.
+Read the guard's current state without signing or submitting anything.
 
 ### `status`
 
-Fetch and display the guard's current status (JSON output):
+Print the contract's own `status()` snapshot (SPEC §7) as one JSON object — the
+same 11-field shape as `verify`'s `status` member:
 
 ```bash
 agent-tx status --guard C...
 ```
 
-Output includes:
-- `has_policy`: whether a policy is installed
-- `admin_frozen`: whether the admin has frozen the account
-- `heartbeat_expired`: whether the heartbeat has expired (dead-man switch triggered)
-- `last_heartbeat`: unix seconds of the last heartbeat (0 = never)
-- `now`: current ledger sequence (used as proxy for "now")
+| Field | Type | Meaning |
+|---|---|---|
+| `has_policy` | bool | Whether a policy is installed. |
+| `policy_revision` | number | Incremented by every policy install or revoke. |
+| `admin_frozen` | bool | Whether the admin has frozen the account. |
+| `heartbeat_expired` | bool | Whether the dead-man switch has triggered. `false` before the first heartbeat. |
+| `last_heartbeat` | number | Unix seconds of the last heartbeat (`0` = never). |
+| `now` | number | Ledger close time the snapshot was taken at, in unix seconds. |
+| `paused` | bool | The policy's own kill switch. |
+| `window_remaining` | number, string or `null` | Global rolling-window headroom; `null` when `window_cap` is disabled. A value beyond the 64-bit range is a decimal string. |
+| `outside_active_window` | bool | Whether `now` is outside `active_from`/`active_until`. |
+| `dms_grace_secs` | number | Heartbeat grace in seconds (`0` = disabled). |
+| `heartbeat_expires_at` | number or `null` | When the grace elapses, in unix seconds; `null` when disabled or never heartbeated. |
 
 Example:
 ```json
 {
-  "has_policy": true,
   "admin_frozen": false,
+  "dms_grace_secs": 86400,
+  "has_policy": true,
   "heartbeat_expired": false,
+  "heartbeat_expires_at": 1788941612,
   "last_heartbeat": 1788855212,
-  "now": 1788863857
+  "now": 1788863857,
+  "outside_active_window": false,
+  "paused": false,
+  "policy_revision": 1,
+  "window_remaining": 500
 }
 ```
+
+The snapshot is simulated, so it needs no auth and writes nothing. A guard
+deployed before some of these fields existed cannot report them: they are left
+out of the object and named in a `warning:` on stderr, never filled in with a
+guess. If the read itself fails, nothing is printed on stdout and the exit code
+is `1` (`3`/`4` for an RPC failure).
 
 ### `verify`
 
@@ -308,9 +349,16 @@ agent-tx check --guard C... --asset C... --to G... --amount 1100
 
 Output shows:
 - `result`: `allowed` or `blocked`
-- If blocked: `reason` (the RPC's error code), plus `diagnostic_reason` decoded
-  from the diagnostic events when they are present
+- If blocked: `reason` (the RPC error code or decoded symbol, `unknown` when
+  none is available), `diagnostic_reason` only from the guard's own
+  `event_auth_checked, blocked, <reason>` event, and the `message` for string
+  errors. Events from other contracts are ignored.
 - If allowed: `estimated_fee_stroops` (RPC's `minResourceFee`)
+
+With `--json`, a successful `check` reports `outcome: "simulated"`,
+`auth_checked: false`, and a `note` stating that no auth entry or `__check_auth`
+evaluation occurred. It never reports `outcome: "allowed"`; the exit code is
+still `0`.
 
 Example (blocked by per-tx cap):
 ```text
@@ -383,7 +431,7 @@ simulate through the live
 example, with the repository fixture policy's `per_tx_cap: 1000`:
 
 ```text
-BLOCKED (pre-broadcast, enforced simulation):
+BLOCKED (pre-broadcast, guard auth_checked):
   message: auth_checked: per_tx_cap_exceeded
   diagnostic events:
   event [C...] topics=(event_auth_checked, blocked, per_tx_cap_exceeded) data=...
@@ -399,16 +447,6 @@ mapping, with a verbatim live capture, is
 [`docs/functions/check-auth.md`](../../docs/functions/check-auth.md#what-an-operator-sees-when-this-rejects-issue-425)
 and the reason vocabulary is
 [`docs/reason-glossary.md`](../../docs/reason-glossary.md).
-
-> Known reporting gap, verified live (documented in the check-auth section above,
-> not fixed here): the block report parses the JSON-RPC *error-object* shape
-> (`error.code` / `error.message` / `error.data.events`) while soroban-rpc returns
-> a simulation failure as `result.error` (a string) with diagnostics in
-> `result.events`. Against the current deployment the header and
-> `broadcast: no` print but the `message:` / `diagnostic events:` lines above do
-> not. The exit code is unaffected, so `1` still means "the enforced simulation
-> blocked this call" — decode the reason from your own `simulateTransaction`
-> response if you need the symbol from a script.
 
 An admitted signed simulation prints `RESULT: ALLOWED (preflight only)`, the
 estimated fee in stroops, and `broadcast: no`. The fee estimate is the RPC's
@@ -426,8 +464,8 @@ succeeds. Use the signed path for an admission verdict.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Signed simulation admitted the call. |
-| `1` | Signed simulation blocked the call; inspect its diagnostic reason. |
+| `0` | Signed simulation admitted the call; under `--expect-blocked`, the guard policy blocked it. |
+| `1` | Signed simulation blocked the call (inspect its diagnostic reason); under `--expect-blocked`, the call was admitted or was rejected for a non-policy reason. |
 | `2` | Unsigned simulation; admission is inconclusive. |
 
 The preflight implementation only reads ledger state and invokes `simulateTransaction`; its RPC interface has no transaction-submission method. It does not increment the account sequence or broadcast a transaction.
@@ -440,7 +478,7 @@ non-broadcasting `preflight` command. See the repository README for the
 submission error mapping and troubleshooting guidance.
 
 `transfer-from` constructs the token call in the exact order
-`transfer_from(from, spender, to, amount)`. It requires `--from`; the guard is
+`transfer_from(spender, from, to, amount)`. It requires `--from`; the guard is
 the spender and receives the signed authorization, while `--to` and `--amount`
 occupy argument positions 2 and 3. The token must already have an allowance for
 the guard as spender. This command uses the same simulate, sign, and submit flow
@@ -449,12 +487,17 @@ as `transfer`.
 Submission fees use RPC `getFeeStats.inclusionFee.mode` plus the simulated
 `minResourceFee` and the guard-footprint fee allowance. `--inclusion-fee
 <stroops>` overrides the network-reported inclusion fee. If fee statistics are
-unavailable, the tool reports that it is using the 100-stroop fallback.
+unavailable, the tool reports that it is using the 100-stroop fallback. The
+signature expiration ledger is built from the latest ledger plus 10,000; there
+is no flag for it, so resubmit after re-running the command if `tx_late_expiration`
+appears.
 
 RPC transport failures, HTTP failures, JSON-RPC rejections, and simulation-level
 transaction rejections are reported as distinct outcomes. `--expect-blocked`
-returns success only when the simulation contains a guard `auth_checked` block;
-other transaction failures are not treated as policy denials.
+returns success only when the simulation contains a guard `auth_checked` block.
+Any other failure — a fee, sequence or expiration error, a refused submission, or
+a transaction that fails on-chain — exits `1`, so a script never mistakes a
+broken run for an enforced policy.
 
 ## Planned: generic `invoke` subcommand (scenario 7)
 
@@ -503,7 +546,7 @@ This tool serves as the prototype for the SDK signing path. Its design decisions
 
 ## Troubleshooting
 
-See the [Troubleshooting section in the root README](../../README.md#troubleshooting) for submission error mappings and remediation flags (e.g., `--fee-multiplier`).
+See the [Troubleshooting section in the root README](../../README.md#troubleshooting--submission-errors) for submission error mappings and remediation flags (e.g., `--inclusion-fee`).
 
 ---
 *Link this file from the root README's repository-layout section and from CONTRIBUTING.md's project structure.*

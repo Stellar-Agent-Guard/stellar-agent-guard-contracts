@@ -3,8 +3,13 @@ name: Release
 # Cut a release by pushing a version tag:
 #   git tag v0.1.0 && git push origin v0.1.0
 #
-# The `gates` job runs the same suite as CI (format, clippy, tests); the
-# `release` job only runs when the gates are green, so a failed gate blocks
+# The `gates` job runs the full CI suite by calling ci.yml as a reusable
+# workflow (issue #748) — every gate CI enforces (dependency policy, format,
+# unwrap guard, clippy, dev+release tests, fixture vocabulary, docs, wasm
+# size/panic checks, README/docs/enforcement audits, agent-tx and benches
+# gates, fuzz smoke, MSRV, wasm reproducibility), not a hand-mirrored
+# subset. The `release` job only runs when the gates are green, so a failed
+# gate blocks
 # release creation. On success the deployable WASM is published to the GitHub
 # Release together with its SHA-256 checksum, a build-provenance file
 # (toolchain version + commit SHA), and a CycloneDX SBOM (sbom.cdx.json) that
@@ -21,53 +26,28 @@ permissions:
   contents: write
 
 jobs:
-  gates:
+  # Version/tag agreement first (issue #407): cheap, and a mismatch should
+  # fail before the full gate suite burns runner time.
+  version:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      # Verify that Cargo.toml version matches the git release tag before
-      # running any compiler or test gates (issue #407).
       - name: Verify crate version matches release tag
         run: scripts/verify-release-version.sh
 
-      # Read the pin from rust-toolchain.toml so the compiler that gates the
-      # release is the compiler that builds the artifact (issue #67).
-      - name: Install pinned Rust toolchain (rust-toolchain.toml)
-        run: |
-          set -euo pipefail
-          channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
-          if [[ -z "$channel" ]]; then
-            echo "rust-toolchain.toml declares no [toolchain] channel" >&2
-            exit 1
-          fi
-          echo "Pinned channel: $channel"
-          rustup toolchain install "$channel" --profile minimal --no-self-update \
-            --target wasm32v1-none --component clippy --component rustfmt
-          rustc --version
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-release-gates-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Format check
-        run: cargo fmt --check
-
-      - name: Clippy (all + pedantic deny, all targets/features)
-        run: cargo clippy --all-targets --all-features --locked -- -D warnings
-
-      - name: Unit + integration tests
-        run: cargo test --locked
+  # Full CI gate suite, reused verbatim from ci.yml (issue #748) so the
+  # release claim below ("Full CI gate green") is the same set of checks a
+  # PR must pass, on the same pinned toolchain and lockfiles. A reusable
+  # workflow also means a gate added to CI gates releases automatically.
+  gates:
+    needs: [version]
+    uses: ./.github/workflows/ci.yml
 
   release:
     # Failed gates block release creation: this job never starts unless
     # `gates` is green.
-    needs: [gates]
+    needs: [version, gates]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -169,5 +149,10 @@ jobs:
             before upgrading and record the impact here so consumers can assess upgrade risk.
 
             ## Verification
-            - Full CI gate green (format, clippy, tests, wasm build).
+            - Full CI gate green: the release workflow ran the complete
+              ci.yml suite (dependency policy, format, unwrap guard, clippy,
+              dev + release tests, fixture vocabulary, docs, wasm size and
+              panic-string checks, README/docs/enforcement audits, agent-tx
+              and benches gates, fuzz smoke, MSRV, and wasm reproducibility)
+              plus the crate-version/tag check before publishing.
             - SBOM and build provenance attached.
