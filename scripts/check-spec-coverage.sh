@@ -27,7 +27,11 @@ if [[ ! -f "$TYPES_FILE" ]]; then
 fi
 
 # Extract Error variant names from src/types.rs (the enum definition)
-variants=$(grep -E '^\s+[A-Z][a-zA-Z0-9]+\s*=' "$TYPES_FILE" | sed -E 's/^\s+([A-Z][a-zA-Z0-9]+)\s*=.*/\1/' | sort -u)
+# `[[:space:]]` instead of the GNU-only `\s` keeps this portable to BSD/macOS
+# sed and awk; awk strips the trailing `= ...` without a second process.
+variants=$(grep -E '^[[:space:]]+[A-Z][a-zA-Z0-9]+[[:space:]]*=' "$TYPES_FILE" \
+    | awk '{ sub(/^[[:space:]]+/, ""); sub(/[[:space:]]*=.*$/, ""); print }' \
+    | sort -u)
 
 if [[ -z "$variants" ]]; then
     echo "ERROR: No Error variants found in $TYPES_FILE" >&2
@@ -35,7 +39,7 @@ if [[ -z "$variants" ]]; then
 fi
 
 echo "Found Error variants:"
-echo "$variants" | sed 's/^/  /'
+printf '%s\n' "$variants" | awk '{ print "  " $0 }'
 
 # Extract the relevant SPEC sections using awk
 # §4 includes both the decision table and gate cost table
@@ -51,9 +55,11 @@ fi
 
 # Pre-compute all variant mentions in §4 (both Reason:: and bare in tables)
 # We just need to know IF a variant appears in §4, not count duplicates across tables
+# shellcheck disable=SC2016 # backticks are Markdown literals in the grep pattern, not command substitution
 section_4_variants=$(echo "$spec_section_4" | grep -oE 'Reason::[A-Z][a-zA-Z0-9]+\b|`[A-Z][a-zA-Z0-9]+`' | sed -E 's/Reason:://; s/`//g' | sort -u)
 
 # §6: bare variant names in per-context rules
+# shellcheck disable=SC2016 # backticks are Markdown literals in the grep pattern, not command substitution
 section_6_variants=$(echo "$spec_section_6" | grep -oE '`[A-Z][a-zA-Z0-9]+`|\b[A-Z][a-zA-Z0-9]+\b' | sed 's/`//g' | sort -u)
 
 # §7 enum: VariantName = number (the glossary)

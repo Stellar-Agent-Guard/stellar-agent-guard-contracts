@@ -35,9 +35,13 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
 
 # README claim audit + docs link check + enforcement-scope drift check
-scripts/verify-readme.sh
+bash scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 scripts/check-enforcement-scope.sh
+
+# ShellCheck (reads the committed .shellcheckrc) + shell tests (issue #761)
+shellcheck scripts/*.sh scripts/tests/*.sh
+./scripts/run-shell-tests.sh
 
 # tools/agent-tx is a separate cargo project: fmt, clippy, test, build
 cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check

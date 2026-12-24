@@ -61,28 +61,29 @@ NETWORK="testnet"
 EXPECTED_ADMIN=""
 EXPECTED_POLICY_HASH=""
 EXPECTED_AGENT_PUBKEY=""
-RPC_URL_FLAG=""
+RPC_URL=""
+
+# Every flag takes a value. Without this guard, `--guard` as the last argument
+# hits an unbound `$2` under `set -u` (exit 1 instead of the documented usage
+# error 2) and `--guard --admin` silently takes the next flag as its value.
+require_value() {
+    [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 requires a value"
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --guard)
-            [[ $# -ge 2 ]] || die "--guard requires a value"
-            GUARD="$2";                  shift 2 ;;
+            require_value "$@"; GUARD="$2"; shift 2 ;;
         --network)
-            [[ $# -ge 2 ]] || die "--network requires a value"
-            NETWORK="$2";                shift 2 ;;
+            require_value "$@"; NETWORK="$2"; shift 2 ;;
         --admin)
-            [[ $# -ge 2 ]] || die "--admin requires a value"
-            EXPECTED_ADMIN="$2";         shift 2 ;;
+            require_value "$@"; EXPECTED_ADMIN="$2"; shift 2 ;;
         --policy-hash)
-            [[ $# -ge 2 ]] || die "--policy-hash requires a value"
-            EXPECTED_POLICY_HASH="$2";   shift 2 ;;
+            require_value "$@"; EXPECTED_POLICY_HASH="$2"; shift 2 ;;
         --agent-pubkey)
-            [[ $# -ge 2 ]] || die "--agent-pubkey requires a value"
-            EXPECTED_AGENT_PUBKEY="$2";  shift 2 ;;
+            require_value "$@"; EXPECTED_AGENT_PUBKEY="$2"; shift 2 ;;
         --rpc-url)
-            [[ $# -ge 2 ]] || die "--rpc-url requires a value"
-            RPC_URL_FLAG="--rpc-url $2"; shift 2 ;;
+            require_value "$@"; RPC_URL="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,/^set/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
             exit 0
@@ -119,6 +120,7 @@ fi
 # ---------------------------------------------------------------------------
 
 title "Input validation"
+validation_failures_before=$checks_failed
 
 # Guard must be a C... StrKey (contract ID)
 if [[ "$GUARD" =~ ^C[A-Z2-7]{55}$ ]]; then
@@ -153,7 +155,7 @@ if [[ -n "$EXPECTED_AGENT_PUBKEY" ]]; then
 fi
 
 # Network must be a known preset (unless --rpc-url is set)
-if [[ -z "$RPC_URL_FLAG" ]]; then
+if [[ -z "$RPC_URL" ]]; then
     case "$NETWORK" in
         testnet|futurenet|mainnet) pass "Network '$NETWORK' is a known preset" ;;
         *) fail "Network '$NETWORK' is not a known preset (testnet|futurenet|mainnet); use --rpc-url for a custom endpoint" ;;
@@ -165,6 +167,14 @@ if [[ "$NETWORK" == "mainnet" ]]; then
     echo "  ⚠️  WARNING: this contract is UNAUDITED. Do not deploy to mainnet with real funds." >&2
 fi
 
+# A malformed argument is a usage error (exit 2): there is nothing useful to
+# ask the network about, and `agent-tx` would only repeat the same complaint.
+if [[ $checks_failed -gt $validation_failures_before ]]; then
+    echo
+    echo "ERROR: correct the invalid argument(s) above before running the preflight." >&2
+    exit 2
+fi
+
 # ---------------------------------------------------------------------------
 # Live state: call agent-tx verify
 # ---------------------------------------------------------------------------
@@ -172,22 +182,28 @@ fi
 title "Live contract state (agent-tx verify — read-only, no secrets)"
 
 VERIFY_ARGS=(--guard "$GUARD" --network "$NETWORK")
-# shellcheck disable=SC2206
-[[ -n "$RPC_URL_FLAG" ]] && VERIFY_ARGS+=($RPC_URL_FLAG)
+if [[ -n "$RPC_URL" ]]; then
+    VERIFY_ARGS+=(--rpc-url "$RPC_URL")
+fi
+
+# A fixed /tmp path is shared by concurrent preflights and can be pre-created
+# by another local user; give every run its own file.
+VERIFY_STDERR="$(mktemp)"
+trap 'rm -f "$VERIFY_STDERR"' EXIT
 
 VERIFY_OUTPUT=""
 VERIFY_EXIT=0
-VERIFY_OUTPUT=$(agent-tx verify "${VERIFY_ARGS[@]}" --json 2>/tmp/preflight-stderr.txt) || VERIFY_EXIT=$?
+VERIFY_OUTPUT=$(agent-tx verify "${VERIFY_ARGS[@]}" --json 2>"$VERIFY_STDERR") || VERIFY_EXIT=$?
 
 if [[ $VERIFY_EXIT -eq 3 || $VERIFY_EXIT -eq 4 ]]; then
     echo "  ❌ RPC failure (exit $VERIFY_EXIT). Cannot complete preflight." >&2
-    cat /tmp/preflight-stderr.txt >&2
+    cat "$VERIFY_STDERR" >&2
     exit 3
 fi
 
 if [[ $VERIFY_EXIT -ne 0 ]]; then
     echo "  ❌ agent-tx verify exited $VERIFY_EXIT:" >&2
-    cat /tmp/preflight-stderr.txt >&2
+    cat "$VERIFY_STDERR" >&2
     exit $VERIFY_EXIT
 fi
 
@@ -309,7 +325,7 @@ title "Network / ledger sanity"
 ACTUAL_NETWORK=$(echo "$VERIFY_OUTPUT" | jq -r '.network // "null"')
 LEDGER=$(echo "$VERIFY_OUTPUT"         | jq -r '.ledger // "null"')
 
-if [[ "$ACTUAL_NETWORK" != "null" && "$ACTUAL_NETWORK" != "$NETWORK" && -z "$RPC_URL_FLAG" ]]; then
+if [[ "$ACTUAL_NETWORK" != "null" && "$ACTUAL_NETWORK" != "$NETWORK" && -z "$RPC_URL" ]]; then
     fail "Network in response ('$ACTUAL_NETWORK') does not match --network ('$NETWORK')"
 else
     pass "Network: $NETWORK  ledger: $LEDGER"

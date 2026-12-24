@@ -1,0 +1,11 @@
+# ShellCheck configuration for this repository (issue #761).
+#
+# `scripts/*.sh` and `scripts/tests/*.sh` are checked with ShellCheck's default
+# lint set, so a new finding fails CI instead of being silently allowed. There
+# are deliberately NO global `disable=` entries here: an intentional pattern is
+# disabled inline at the line it applies to, with a comment saying why, so the
+# exception stays visible in review and cannot quietly cover new code.
+#
+# SCRIPTDIR lets a test file resolve `# shellcheck source=lib.sh` relative to
+# itself, so the shared assertion harness is analysed instead of skipped.
+source-path=SCRIPTDIR

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly README="${ROOT_DIR}/README.md"
 readonly FIXTURE_INDEX="${ROOT_DIR}/tests/fixtures/index"
 readonly WASM="${ROOT_DIR}/target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm"
@@ -67,7 +68,10 @@ if [[ -n "$test_output_file" ]]; then
   else
     check_fail "test output file not found: ${test_output_file}"
   fi
-elif cargo test 2>&1 | tee "$test_output" >/dev/null; then
+elif (cd "$ROOT_DIR" && cargo test 2>&1) | tee "$test_output" >/dev/null; then
+  # Run in the repository this script belongs to: a `cargo test` in the caller's
+  # working directory would test a different tree (or fail) when the script is
+  # invoked from a subdirectory.
   test_run_ok=1
 else
   check_fail "cargo test could not run, so the README test-count claim was not verified"
