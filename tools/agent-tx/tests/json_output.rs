@@ -136,7 +136,7 @@ fn json_mode_writes_exactly_one_simulated_check_object_to_stdout() {
     // `check` sends no auth entry, so a successful simulation is not a policy
     // verdict and must not report `outcome: allowed` (issue #691).
     assert_eq!(value["outcome"], "simulated");
-    assert_eq!(value["auth_checked"], false, "{value}");
+    assert_eq!(value["auth_checked"].as_bool(), Some(false), "{value}");
     let note = value["note"].as_str().expect("note explains the caveat");
     assert!(note.contains("no authorization entry"), "{note}");
     assert!(note.contains("__check_auth"), "{note}");
@@ -269,7 +269,7 @@ fn status_result(fields: &[(&str, ScVal)]) -> Value {
             val: val.clone(),
         })
         .collect();
-    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    entries.sort_by_key(|entry| entry.key.clone());
     let map = ScVal::Map(Some(ScMap(entries.try_into().expect("entry count"))));
     json!({
         "minResourceFee": "100",
@@ -294,9 +294,10 @@ fn full_status(window_remaining: ScVal, heartbeat_expires_at: ScVal) -> Vec<(&'s
 }
 
 fn i128_val(n: i128) -> ScVal {
+    let bytes = n.to_le_bytes();
     ScVal::I128(Int128Parts {
-        hi: (n >> 64) as i64,
-        lo: n as u64,
+        hi: i64::from_le_bytes(bytes[8..].try_into().expect("high i128 word")),
+        lo: u64::from_le_bytes(bytes[..8].try_into().expect("low i128 word")),
     })
 }
 
@@ -337,6 +338,77 @@ fn status_prints_the_contracts_full_eleven_field_snapshot() {
             "one read-only simulation of the contract's own `status()`"
         );
     }
+}
+
+/// A `status()` result for a heartbeat scenario. The contract uses a strict
+/// `now - last_heartbeat > dms_grace_secs` test and treats `last_heartbeat == 0`
+/// as never armed, so the caller supplies the contract's own `expired` answer.
+fn heartbeat_status(
+    last_heartbeat: u64,
+    now: u64,
+    grace: u64,
+    expired: bool,
+    heartbeat_expires_at: ScVal,
+) -> Vec<(&'static str, ScVal)> {
+    vec![
+        ("has_policy", ScVal::Bool(true)),
+        ("policy_revision", ScVal::U64(1)),
+        ("admin_frozen", ScVal::Bool(false)),
+        ("heartbeat_expired", ScVal::Bool(expired)),
+        ("last_heartbeat", ScVal::U64(last_heartbeat)),
+        ("now", ScVal::U64(now)),
+        ("paused", ScVal::Bool(false)),
+        ("window_remaining", i128_val(500)),
+        ("outside_active_window", ScVal::Bool(false)),
+        ("dms_grace_secs", ScVal::U64(grace)),
+        ("heartbeat_expires_at", heartbeat_expires_at),
+    ]
+}
+
+#[test]
+fn status_treats_zero_last_heartbeat_as_not_armed_like_the_contract() {
+    let fields = heartbeat_status(0, 1_788_855_300, 3_600, false, ScVal::Void);
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(false), "{value}");
+    assert_eq!(value["last_heartbeat"], 0, "{value}");
+    assert!(value["heartbeat_expires_at"].is_null(), "{value}");
+}
+
+#[test]
+fn status_keeps_the_heartbeat_boundary_not_expired_like_the_contract() {
+    let last_heartbeat = 1_788_855_212;
+    let grace = 3_600;
+    let boundary = last_heartbeat + grace;
+    let fields = heartbeat_status(last_heartbeat, boundary, grace, false, ScVal::U64(boundary));
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(false), "{value}");
+    assert_eq!(value["now"], boundary, "{value}");
+    assert_eq!(value["heartbeat_expires_at"], boundary, "{value}");
+}
+
+#[test]
+fn status_reports_an_expired_heartbeat_past_the_grace_boundary() {
+    let last_heartbeat = 1_788_855_212;
+    let grace = 3_600;
+    let expires_at = last_heartbeat + grace;
+    let now = expires_at + 1;
+    let fields = heartbeat_status(last_heartbeat, now, grace, true, ScVal::U64(expires_at));
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(true), "{value}");
+    assert_eq!(value["now"], now, "{value}");
+    assert_eq!(value["heartbeat_expires_at"], expires_at, "{value}");
 }
 
 #[test]

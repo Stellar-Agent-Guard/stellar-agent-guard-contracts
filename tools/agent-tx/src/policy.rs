@@ -211,6 +211,7 @@ fn parse_list<'a>(
 /// Parse a policy document. Every problem is reported with a JSON-pointer
 /// style field path; nothing is guessed or defaulted, so what is hashed is
 /// exactly what the file says.
+#[allow(clippy::too_many_lines)] // one linear parse keeps every field path in one place
 pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
     let mut errors = Vec::new();
     let Some(root) = get_object(doc, "", &FIELDS, &mut errors) else {
@@ -312,13 +313,14 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
             Some(Value::Array(names)) => {
                 let mut out = Vec::new();
                 for (j, name) in names.iter().enumerate() {
-                    match name.as_str() {
-                        Some(s) if !s.is_empty() => out.push(s.to_string()),
-                        _ => errors.push(parse_error(
+                    let Some(s) = name.as_str().filter(|s| !s.is_empty()) else {
+                        errors.push(parse_error(
                             &format!("{base}/fns/{j}"),
                             "expected a non-empty function name",
-                        )),
-                    }
+                        ));
+                        continue;
+                    };
+                    out.push(s.to_string());
                 }
                 Some(out)
             }
@@ -349,7 +351,7 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
         let Some(obj) = get_object(item, &base, &["recipient", "cap"], &mut errors) else {
             continue;
         };
-        let recipient = match obj.get("recipient") {
+        let recipient_address = match obj.get("recipient") {
             Some(v) => parse_address(
                 v,
                 &format!("{base}/recipient"),
@@ -374,7 +376,10 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
                 0
             }
         };
-        recipient_window_caps.push(RecipientCap { recipient, cap });
+        recipient_window_caps.push(RecipientCap {
+            recipient: recipient_address,
+            cap,
+        });
     }
 
     let mut asset_caps = Vec::new();
@@ -387,7 +392,7 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
         else {
             continue;
         };
-        let asset = match obj.get("asset") {
+        let asset_address = match obj.get("asset") {
             Some(v) => parse_address(v, &format!("{base}/asset"), KeyKind::Contract, &mut errors),
             None => {
                 errors.push(parse_error(
@@ -411,7 +416,7 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
             .get("paused")
             .is_some_and(|v| parse_bool(v, &format!("{base}/paused"), &mut errors));
         asset_caps.push(AssetCap {
-            asset,
+            asset: asset_address,
             per_tx_cap: cap,
             paused,
         });
@@ -482,9 +487,10 @@ fn sym(name: &str) -> ScVal {
 }
 
 fn sc_i128(value: i128) -> ScVal {
+    let bytes = value.to_le_bytes();
     ScVal::I128(Int128Parts {
-        hi: (value >> 64) as i64,
-        lo: value as u64,
+        hi: i64::from_le_bytes(bytes[8..].try_into().expect("high i128 word")),
+        lo: u64::from_le_bytes(bytes[..8].try_into().expect("low i128 word")),
     })
 }
 
@@ -637,6 +643,8 @@ fn duplicates(out: &mut Vec<Finding>, list: &[String], field: &str) {
 
 /// Lint a parsed policy. `guard` (optional) enables the self-address check,
 /// which depends on the guard account the policy will be installed on.
+#[allow(clippy::too_many_lines)] // the lint table is the deliverable; splitting hides its order
+#[allow(clippy::enum_glob_use)] // Error/Warning are the only two severities and read as values
 pub(crate) fn lint_policy(policy: &Policy, guard: Option<&str>) -> Vec<Finding> {
     use Severity::{Error, Warning};
     let mut out = Vec::new();
@@ -1087,7 +1095,7 @@ pub(crate) fn run_policy_hash(args: &[String]) {
     let policy = load_policy(&file);
     let canonical = canonical_json(&policy);
     let hash = policy_hash_hex(&policy);
-    if flags.iter().any(|f| f == "--json") {
+    if flags.iter().any(|f| f.as_str() == "--json") {
         let report = json!({
             "canonical_policy": serde_json::from_str::<Value>(&canonical).expect("canonical JSON parses"),
             "policy_hash": hash,
@@ -1097,7 +1105,7 @@ pub(crate) fn run_policy_hash(args: &[String]) {
             "{}",
             serde_json::to_string(&report).expect("report serializes")
         );
-    } else if flags.iter().any(|f| f == "--canonical") {
+    } else if flags.iter().any(|f| f.as_str() == "--canonical") {
         println!("{canonical}");
     } else {
         println!("{canonical}");
@@ -1180,6 +1188,9 @@ pub(crate) fn run_policy_lint(args: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    // Fixture tests name values after policy fields and define local helpers.
+    #![allow(clippy::similar_names, clippy::items_after_statements, clippy::wildcard_imports)]
+
     use super::*;
     use crate::{account_strkey, contract_strkey};
 

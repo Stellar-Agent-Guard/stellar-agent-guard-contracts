@@ -235,7 +235,7 @@ agent-tx status --guard C...
 | `has_policy` | bool | Whether a policy is installed. |
 | `policy_revision` | number | Incremented by every policy install or revoke. |
 | `admin_frozen` | bool | Whether the admin has frozen the account. |
-| `heartbeat_expired` | bool | Whether the dead-man switch has triggered. `false` before the first heartbeat. |
+| `heartbeat_expired` | bool | Whether the dead-man switch has triggered. `false` before the first heartbeat (`last_heartbeat == 0`) and at the exact boundary `now - last_heartbeat == dms_grace_secs`; the contract expires only when elapsed time is strictly greater than the grace. |
 | `last_heartbeat` | number | Unix seconds of the last heartbeat (`0` = never). |
 | `now` | number | Ledger close time the snapshot was taken at, in unix seconds. |
 | `paused` | bool | The policy's own kill switch. |
