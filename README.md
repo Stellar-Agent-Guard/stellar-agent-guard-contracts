@@ -1213,14 +1213,14 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-<!-- test-count: 351 -->
-351 tests (unit + integration) cover the policy decision engine — including the regression
+<!-- test-count: 353 -->
+353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — the `test-count` marker above is the explicit
 claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
 and it fails if the marker drifts from the summed `passed` counts, so adding
