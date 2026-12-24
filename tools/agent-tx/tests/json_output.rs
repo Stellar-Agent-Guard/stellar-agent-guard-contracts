@@ -122,7 +122,7 @@ fn run_check(url: &str, json: bool) -> (String, String, Option<i32>) {
 }
 
 #[test]
-fn json_mode_writes_exactly_one_allowed_object_to_stdout() {
+fn json_mode_writes_exactly_one_simulated_check_object_to_stdout() {
     let (url, requests) = stub_rpc(json!({ "minResourceFee": "100" }));
     let (stdout, stderr, code) = run_check(&url, true);
 
@@ -133,7 +133,13 @@ fn json_mode_writes_exactly_one_allowed_object_to_stdout() {
     );
     // Parsing the whole of stdout proves nothing else was written to it.
     let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
-    assert_eq!(value["outcome"], "allowed");
+    // `check` sends no auth entry, so a successful simulation is not a policy
+    // verdict and must not report `outcome: allowed` (issue #691).
+    assert_eq!(value["outcome"], "simulated");
+    assert_eq!(value["auth_checked"], false, "{value}");
+    let note = value["note"].as_str().expect("note explains the caveat");
+    assert!(note.contains("no authorization entry"), "{note}");
+    assert!(note.contains("__check_auth"), "{note}");
     // The stub is a custom `--rpc-url`, not a named preset, so the endpoint's
     // network is unknown and the field is omitted rather than guessed (the
     // preset case — `network: "testnet"` — is pinned by the unit tests).
@@ -146,7 +152,7 @@ fn json_mode_writes_exactly_one_allowed_object_to_stdout() {
     );
     assert_eq!(
         value.as_object().expect("one JSON object").len(),
-        1,
+        3,
         "unexpected fields: {value}"
     );
 
