@@ -185,7 +185,7 @@ workspace, so a root-only run never compiled them:
 |---|---|---|
 | root contract | Yes | clippy, `cargo test`, wasm build |
 | `tools/agent-tx` | Yes | clippy, `cargo test`, release build |
-| `benches` | Yes | clippy over every bench binary |
+| `benches` | Yes | clippy and `cargo test` over every bench binary |
 | `fuzz` | No — nightly-only | excluded; cargo-fuzz is pinned by date in `ci.yml`/`fuzz.yml` |
 
 Every crate declares the same `rust-version`, so `cargo` refuses an older

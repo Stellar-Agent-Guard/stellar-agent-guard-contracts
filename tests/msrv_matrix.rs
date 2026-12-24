@@ -32,7 +32,10 @@ const COVERED_CRATES: [(&str, &[&str]); 2] = [
     ),
     (
         "benches/Cargo.toml",
-        &["cargo clippy --manifest-path benches/Cargo.toml"],
+        &[
+            "cargo clippy --manifest-path benches/Cargo.toml",
+            "cargo test --manifest-path benches/Cargo.toml",
+        ],
     ),
 ];
 

@@ -345,6 +345,9 @@ jobs:
       - name: Bench binaries clippy on the MSRV (benches)
         run: cargo clippy --manifest-path benches/Cargo.toml --all-targets --all-features -- -D warnings
 
+      - name: Bench binaries tests on the MSRV (benches)
+        run: cargo test --manifest-path benches/Cargo.toml
+
       # `fuzz` is intentionally absent: cargo-fuzz requires nightly, which is
       # pinned by date in the `ci` job. See the note above this job and the
       # MSRV coverage table in docs/upgrade-compatibility.md.

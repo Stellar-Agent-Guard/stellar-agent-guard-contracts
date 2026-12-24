@@ -42,7 +42,7 @@ second hardcoded version (issue #759).
 |---|---|---|---|
 | root contract | [`Cargo.toml`](../Cargo.toml) | Yes | clippy (all targets/features), tests, release WASM build |
 | `tools/agent-tx` | [`tools/agent-tx/Cargo.toml`](../tools/agent-tx/Cargo.toml) | Yes | clippy (all targets/features), tests, release build |
-| `benches` | [`benches/Cargo.toml`](../benches/Cargo.toml) | Yes | clippy over every benchmark binary (they link the contract with `testutils`) |
+| `benches` | [`benches/Cargo.toml`](../benches/Cargo.toml) | Yes | clippy and tests over every benchmark binary (they link the contract with `testutils`) |
 | `fuzz` | [`fuzz/Cargo.toml`](../fuzz/Cargo.toml) | **No — intentionally outside** | nothing; cargo-fuzz requires a nightly compiler, which is pinned by date (`nightly-2026-12-01`) in `ci.yml` and `fuzz.yml` |
 
 Every crate still declares `rust-version = "1.91.0"` so `cargo` refuses an
