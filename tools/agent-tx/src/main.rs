@@ -1531,6 +1531,8 @@ impl Call {
             } => InvokeContractArgs {
                 contract_address: token.clone(),
                 function_name: ScSymbol("transfer_from".try_into().unwrap()),
+                // SEP-41 order: transfer_from(spender, from, to, amount).
+                // The guard is the spender; `--from` is the allowance holder.
                 args: VecM::try_from(vec![
                     ScVal::Address(guard.clone()),
                     ScVal::Address(from.clone()),
@@ -5387,11 +5389,11 @@ fn subcommand_help(cmd: &str) -> String {
              Sign and submit a transfer_from authorized by the guard account.\n\
              \n\
              Required arguments:\n\
-             \x20 --guard <C...>              Guard contract address (C...) or registered alias\n\
+             \x20 --guard <C...>              Guard contract address (C...) or registered alias; the spender (args[0])\n\
              \x20 --token <C...>              Token contract address (C...)\n\
-             \x20 --from <G|C...>             Source account (G...) or contract (C...) debited by allowance\n\
-             \x20 --to <G|C...>               Recipient account ID (G...) or contract ID (C...)\n\
-             \x20 --amount <N>                Amount to transfer (integer i128 in whole units/stroops)\n\
+             \x20 --from <G|C...>             Allowance holder (args[1]) debited by the guard as spender\n\
+             \x20 --to <G|C...>               Recipient account ID (G...) or contract ID (C...); args[2]\n\
+             \x20 --amount <N>                Amount to transfer, args[3] (integer i128 in whole units/stroops)\n\
              \n\
              Secret (one of the following is required):\n\
              \x20 AGENT_SECRET env var        Recommended: secret is not visible in ps or shell history\n\
