@@ -208,7 +208,8 @@ for when to run it alongside the full `cargo test` gate.
 
 ```bash
 cargo build --release --target wasm32v1-none   # contract WASM
-cd tools/agent-tx && cargo build --release      # submission helper
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml   # submission helper
+export PATH="$PWD/tools/agent-tx/target/release:$PATH"
 ```
 
 2. Fund fresh accounts via Friendbot, deploy the guard + token, mint, and `initialize` (see setup txs above).
