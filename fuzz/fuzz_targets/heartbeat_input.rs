@@ -303,8 +303,16 @@ fuzz_target!(|input: &[u8]| {
             recipient_window_caps: Vec::new(&env),
             blocked_recipients: Vec::new(&env),
             allow_any_recipient: true,
-            active_from: plan.active_from,
-            active_until: 0,
+            active_from: if plan.active_window_gate && plan.now < u64::MAX {
+                plan.now + 1
+            } else {
+                0
+            },
+            active_until: if plan.active_window_gate && plan.now == u64::MAX {
+                u64::MAX - 1
+            } else {
+                0
+            },
             paused: plan.paused,
             dms_grace_secs: plan.grace,
             protocol_calls_per_window: 0,
