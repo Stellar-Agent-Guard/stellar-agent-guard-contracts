@@ -28,7 +28,7 @@ For **every** call the guarded account makes — SAC transfers, protocol calls, 
 - ✅ Pause check
 - ✅ Active window check
 - ✅ Protocol/function allowlist check (default-deny: unlisted contracts blocked)
-- ✅ Self-call restriction (only `heartbeat` and `self_lock` allowed)
+- ✅ Self-call restriction (only `heartbeat` and `self_lock` are admitted; `check` is a read-only pre-flight, not an admitted self-call)
 
 ## What is enforced ONLY for SAC transfers
 

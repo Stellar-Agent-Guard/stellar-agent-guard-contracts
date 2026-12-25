@@ -4388,7 +4388,7 @@ fn rotated_agent_key_binds() {
     h.transfer(&recv, 5);
 }
 
-// ── Admin rotation (two-step handover, SPEC §7.2) ───────────────────
+// ── Admin rotation (two-step handover, SPEC §7.0) ───────────────────
 
 /// `ScVal` encoding of an `Address` as carried in admin-rotation event data.
 fn addr_val(addr: &Address) -> ScVal {

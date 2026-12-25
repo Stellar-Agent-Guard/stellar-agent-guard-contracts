@@ -305,7 +305,7 @@ TTL on every write; see §9.5).
 | Key | Type | Kind | Notes |
 |---|---|---|---|
 | `Initialized` | `bool` | instance | one-time flag for `initialize` |
-| `Admin` | `Address` | instance | policy admin; set once at `initialize`, rotated via §7.2 |
+| `Admin` | `Address` | instance | policy admin; set once at `initialize`, rotated via §7.0 |
 | `PendingAdmin` | `Address` | instance | proposed admin awaiting `confirm_admin_rotation`; absent = no rotation pending |
 | `AgentPubkey` | `BytesN<32>` | instance | the agent's Ed25519 public key |
 | `PolicyVersion` | `u32` | instance | policy-model format version written at `initialize` (`POLICY_FORMAT_VERSION`, issue #339); absent before initialization. Read via `policy_version()` (never moved by `set_policy`, `revoke_policy`, or a pause) |
@@ -841,9 +841,9 @@ entry points.
 
 | Topic | `AdminFrozen` | `PolicyConfig.paused` |
 |---|---|---|
-| Activation | Admin calls `freeze()`, which sets the persistent `AdminFrozen` flag. | Admin calls `set_policy()` with the complete policy and `paused: true`. |
+| Activation | Admin calls `freeze()`, which sets the persistent `AdminFrozen` flag. | Admin calls `pause()`, which flips `paused` in place (legacy: `set_policy()` with the complete policy and `paused: true`). |
 | What it blocks | The first decision gate rejects each authorization context with `AdminFrozen`, including heartbeat authorization. | The policy gate rejects each authorization context with `Paused`, including heartbeat authorization. |
-| Reversal | Admin calls `unfreeze()`, which clears `AdminFrozen`. It also sets `LastHeartbeat = now`. | Admin calls `set_policy()` again with the complete policy and `paused: false`. |
+| Reversal | Admin calls `unfreeze()`, which clears `AdminFrozen`. It also sets `LastHeartbeat = now`. | Admin calls `resume()`, which flips `paused` in place (legacy: `set_policy()` again with the complete policy and `paused: false`). |
 | Side effects | `freeze()` changes no persistent state besides `AdminFrozen` and emits `EventFrozen`. `unfreeze()` also resets `LastHeartbeat` to now and emits `EventUnfrozen`, re-arming the dead-man clock when its timestamp changes (see §5). | A `set_policy()` that **edits** an installed policy replaces the policy and increments `PolicyRevision`, but leaves the rolling window and the `LastHeartbeat` clock untouched ([issue #289](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/289)): accumulated spend stays counted and a DMS-expired account stays expired. A **first** install (no policy stored, including an install after `revoke_policy`) seeds an empty window and stamps `LastHeartbeat = now`. Both emit `policy_set`, and both apply even when only `paused` was intended to change. The explicit, admin-attested budget reset is `reset_window()` (§7). |
 | Incident-response use | Use `freeze()` for an immediate administrative halt when the installed policy and spend window should remain unchanged. Plan for `unfreeze()` to re-arm the dead-man clock. | Use `set_policy()` when intentionally replacing policy as well as changing pause state; do not treat it as a pause-only operation. It does **not** refund accumulated window spend or restart the dead-man grace — an edit preserves both (issue #289); only a `revoke_policy` → `set_policy` cycle, which is a first install, starts from a fresh window and a fresh grace. For a pause-only change prefer `pause()`/`resume()` (§7), which flip the flag in place. |
 
@@ -1359,7 +1359,7 @@ does list gate 6 (`SelfFunctionNotAllowed`) but has no row for contract creation
 ### 6.6 Admin-rotation errors live outside the per-context path
 
 `propose_admin_rotation` / `confirm_admin_rotation` / `cancel_admin_rotation`
-(§7.2) are direct admin entrypoints, not authorizations evaluated by `decide`:
+(§7.0) are direct admin entrypoints, not authorizations evaluated by `decide`:
 they never produce per-context verdicts and never emit `auth_checked`. Two
 errors belong to them alone. `InvalidConfig` is raised when the current admin
 proposes itself (a no-op handover that would emit a misleading event trail).
@@ -1536,7 +1536,7 @@ pub fn propose_admin_rotation(env: Env, new_admin: Address)
     // authoritative until confirmation. Self-proposal -> InvalidConfig.
 pub fn confirm_admin_rotation(env: Env)
     // require_auth(PendingAdmin). Only the proposed admin can confirm: the
-    // confirmation is proof the new key is live (see §7.2). Sets Admin,
+    // confirmation is proof the new key is live (see §7.0). Sets Admin,
     // clears PendingAdmin; no policy revision bump (policy unchanged).
     // No pending rotation -> NoPendingAdmin.
 pub fn cancel_admin_rotation(env: Env)
