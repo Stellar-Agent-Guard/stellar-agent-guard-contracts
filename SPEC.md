@@ -139,8 +139,8 @@ policy evaluation. CAP-71 delegation (`env.custom_account().get_delegated_signer
 
 `auth_contexts` exposes `contract`, `fn_name`, and raw `args` for **every** call the account
 authorizes. The Stellar Asset Contract interface is fixed and known, so for SAC token calls the
-arguments are meaningful to us: `transfer(from, to, amount)` and `transfer_from(from, spender,
-to, amount)` lay out recipient and amount at known positions. No other Soroban contract exposes
+arguments are meaningful to us: `transfer(from, to, amount)` and
+`transfer_from(spender, from, to, amount)` lay out recipient and amount at known positions. No other Soroban contract exposes
 a fixed, knowable argument schema, and per-call value moved is frequently a return value or an
 internal effect that is not readable at authorization time.
 
@@ -1200,18 +1200,23 @@ no funds, which is why it is safe to admit inside the policy engine at all.
 calls whose semantics and arguments are known:
 
 - `transfer` args: `(from, to, amount)` — the account is `from`; recipient = args[1], amount = args[2].
-- `transfer_from` args: `(from, spender, to, amount)` — the account is `from` and the spender;
-  recipient = args[2], amount = args[3].
+- `transfer_from` args: `(spender, from, to, amount)` (SEP-41 order) — the account is the spender
+  (args[0]); the holder `from` is args[1]; recipient = args[2], amount = args[3].
 
-**Party binding (issue #10).** Classification is not based on contract and function name alone.
-After exact-arity validation, `args[0]` must decode to an `Address` equal to
-`env.current_contract_address()`; for `transfer_from`, `args[1]` must also decode to that same
-address. A context naming another `from` — including one where the guarded account appears only as
-`to` — or another spender is not a transfer this account is making, so it is classified as
-`Unknown` and denied with the existing stable `UnknownContract` reason. This is a deliberate
-deny-vs-`Unknown` choice: it adds no reason code, event topic, or decision-table row, while keeping
-default-deny. Malformed or non-address party fields take the same `Unknown` path, and no recipient
-or amount from such a context is ever scored against the window.
+**Party binding (issue #10, SEP-41).** Classification is not based on contract and function name
+alone. After exact-arity validation:
+- For `transfer`, `args[0]` must decode to an `Address` equal to `env.current_contract_address()`.
+- For `transfer_from`, `args[0]` (the spender) must decode to that same address, and `args[1]`
+  (the holder `from`) must decode to an `Address`; the holder may be a third-party account whose
+  allowance the guarded account spends.
+
+A context naming another `transfer` source — including one where the guarded account appears only
+as `to` — or a `transfer_from` whose spender is not the guarded account is not a transfer this
+account is making, so it is classified as `Unknown` and denied with the existing stable
+`UnknownContract` reason. This is a deliberate deny-vs-`Unknown` choice: it adds no reason code,
+event topic, or decision-table row, while keeping default-deny. Malformed or non-address party
+fields take the same `Unknown` path, and no recipient or amount from such a context is ever scored
+against the window.
 
 **Asset identity is load-bearing for the per-tx cap.** The classified asset is what resolves the
 effective per-tx cap in rule 3 below (a matching `asset_caps` entry, otherwise the global
@@ -1748,7 +1753,7 @@ pub enum CheckResult { Allowed, Blocked(Symbol) }
 // above (e.g. `heartbeat_expired`, `window_cap_exceeded`) — the same string
 // used as the `reason` topic of `auth_checked`. Consumers can therefore treat
 // that table as the exhaustive block-reason vocabulary; an unrecognized symbol
-// is still a denial and must be handled fail-closed (§9.1).
+// is still a denial and must be handled fail-closed (§9.4).
 
 #[contracttype]
 pub struct CheckDetail {
@@ -2235,11 +2240,11 @@ Telemetry consumers and SDK error decoders must distinguish **policy deployment/
 | **Policy deployment / config validation** | `set_policy`, `add_recipient`, `remove_recipient`, `increase_window_cap` failing `validate_config` (`InvalidConfig`); `initialize` / `rotate_agent_key` with all-zero `agent_pubkey` (`InvalidConfig`); read-only `validate_policy` / `dry_run_set_policy` | **Never** | **None** (`policy_set`, `policy_no_recipient`, `initialized`, `agent_rotated` are not emitted) |
 | **Host / cryptographic pre-decision trap** | Bad Ed25519 signature trapping inside `ed25519_verify` (`__check_auth` step 2); host auth-tree / nonce / arg mismatch failing before `__check_auth` executes | **Never** | **None** |
 | **Pre-classification `__check_auth` rejection** | Missing `AgentPubkey` (`NotInitialized`, step 1); missing `Policy` (`NoPolicy`, step 3); `auth_contexts.len() > MAX_AUTH_CONTEXTS` (`TooManyAuthContexts`, §4 row 0) | **Yes** (`blocked`, `<reason>`, per context with `context_index`, `contract`, `fn_name`, `revision`) | **None** (no window write or `window_merged`) |
-| **Malformed call invocation inside `__check_auth`** | Allowlisted SAC `transfer` / `transfer_from` with wrong arity, wrong argument type, or non-self `from` (`UnknownContract`); valid SAC transfer with `amount <= 0` (`InvalidAmount`) | **Yes** (`blocked`, `unknown_contract` or `invalid_amount`, per context) | **None** (no window write) |
+| **Malformed call invocation inside `__check_auth`** | Allowlisted SAC `transfer` / `transfer_from` with wrong arity, wrong argument type, or non-self `from` (for `transfer`) / non-self `spender` (for `transfer_from`) (`UnknownContract`); valid SAC transfer with `amount <= 0` (`InvalidAmount`) | **Yes** (`blocked`, `unknown_contract` or `invalid_amount`, per context) | **None** (no window write) |
 
 On-ledger, Soroban rolls back state and discards events from any failed transaction; during RPC simulation (`simulateTransaction`), pre-classification and malformed-call rejections inside `__check_auth` surface their diagnostic `event_auth_checked` events, whereas policy-config validation failures and cryptographic/host traps emit zero `auth_checked` events.
 
-### 9.1 Reason-symbol vocabulary — compatibility policy (issue #342)
+### 9.4 Reason-symbol vocabulary — compatibility policy (issue #342)
 
 Reason symbols are the contract's most depended-upon **string** surface: they are published as the
 `reason` topic of every `auth_checked` event, as the payload of `CheckResult::Blocked`, and in the
@@ -2590,14 +2595,12 @@ Scenarios 1–5 were executed against a real testnet deployment; evidence
 
 Scenarios 6–8 are defined below to the same evidentiary standard (reproduction
 steps, contract ID, tx hash or diagnostic output, event topics) and are
-**pending live execution** (tracked by issue #49; the executing PR records the
-hashes in `tests/fixtures/README.md` + `index.json` and closes #49). Scenario 6
-is the scope of issue #5 (agent-key rotation proof) — #5 is absorbed here, not
-duplicated: the executing PR closes both. Until the hashes land, the fixture
+**pending live execution**. The executing PR records the hashes in
+`tests/fixtures/README.md` + `index.json`. Until the hashes land, the fixture
 index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
 `tests/fixtures_index.rs`); the executing PR bumps both to cover 6–8.
 
-6. **Agent-key rotation + old-key rejection** (absorbs issue #5) — admin
+6. **Agent-key rotation + old-key rejection** — admin
    `rotate_agent_key(new_pubkey)` succeeds on-chain (`agent_rotated` event with
    the old/new fingerprints); a transfer signed with the **old** key is
    rejected (host signature-trap error in the enforced simulation — no
@@ -2624,7 +2627,7 @@ index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
      `function_not_allowed`, no hash).
    - **7c deny (unknown contract):** agent-signed call to a contract in
      neither `assets` nor `protocols` is blocked pre-broadcast
-     (`auth_checked`/`blocked`/`protocol_not_allowed`, no hash). No deployment
+     (`auth_checked`/`blocked`/`unknown_contract`, no hash). No deployment
      needed for 7c — any address not in the policy exercises the path.
 8. **Pause gate** — admin installs `paused: true` (hash recorded); an
    agent-signed transfer is blocked pre-broadcast (`auth_checked`/`blocked`/

@@ -65,7 +65,7 @@ this page is the human checklist around it. Release provenance is tracked by
 - [ ] [`docs/audit-pack.md`](audit-pack.md) status rows reflect what this release
       actually closed.
 - [ ] The reason-symbol vocabulary is unchanged, or any addition is documented in
-      SPEC §9.1 and [`docs/reason-glossary.md`](reason-glossary.md) as additive.
+      SPEC §9.4 and [`docs/reason-glossary.md`](reason-glossary.md) as additive.
 
 ## 4. Tag and publish
 
@@ -78,8 +78,12 @@ this page is the human checklist around it. Release provenance is tracked by
   git push origin vX.Y.Z
   ```
 
-- [ ] The `gates` job re-runs format, clippy, and tests; a failed gate blocks
-      release creation.
+- [ ] The `version` job checks the tag against `Cargo.toml`, and the `gates`
+      job runs the full ci.yml suite as a reusable workflow (dependency
+      policy, format, unwrap guard, clippy, dev + release tests, fixture
+      vocabulary, docs, wasm size/panic checks, README/docs/enforcement
+      audits, agent-tx and benches gates, fuzz smoke, MSRV, and wasm
+      reproducibility); a failed gate blocks release creation.
 - [ ] Confirm the release publishes all four assets: the WASM, its `.sha256`,
       `provenance.txt`, and `sbom.cdx.json`.
 - [ ] Confirm `provenance.txt` names the tag, the commit, and the pinned toolchain.

@@ -150,6 +150,24 @@ fn reference_model(row: GateRow, input: ContextInput) -> Decision {
     }
 }
 
+fn decision_table_row_id(row: GateRow, input: ContextInput) -> u64 {
+    if row.admin_frozen {
+        2
+    } else if row.dms_expired && !row.no_policy {
+        3
+    } else if row.no_policy {
+        1
+    } else if row.paused {
+        4
+    } else if row.outside_window {
+        5
+    } else if matches!(input.kind, CallKind::SelfCall) {
+        6
+    } else {
+        7
+    }
+}
+
 #[test]
 fn decide_matches_specification_truth_table() {
     let env = Env::default();
@@ -164,6 +182,40 @@ fn decide_matches_specification_truth_table() {
     ];
     let mut checked_rows = 0_u32;
 
+    let check_case = |row: GateRow, input: ContextInput, checked_rows: &mut u32| {
+        let config = policy(&env, row.paused, row.outside_window, row.dms_expired);
+        let account_state = AccountState {
+            admin_frozen: row.admin_frozen,
+            last_heartbeat: u64::from(row.dms_expired),
+        };
+        let contexts = vec![
+            &env,
+            context(&env, input.self_call_ok, input.kind, input.valid_detail),
+        ];
+        let mut ledger = Ledger::empty(&env);
+        let actual = decide(
+            &env,
+            &self_address,
+            if row.no_policy { None } else { Some(&config) },
+            &account_state,
+            &mut ledger,
+            NOW,
+            contexts,
+        );
+        let expected = reference_model(row, input);
+        let row_id = decision_table_row_id(row, input);
+        assert_eq!(
+            actual.first(),
+            Some(&expected),
+            "decision-table row {row_id}: expected reason {expected:?}; \
+             gates={row:?}, context={input:?}, actual={actual:?}"
+        );
+        *checked_rows += 1;
+    };
+
+    // Exhaust account-gate precedence with one admitted call shape. Every call
+    // classification is checked separately below, without the redundant
+    // Cartesian product of 32 gate combinations and 24 call shapes.
     for gate_bits in 0_u8..32 {
         let row = GateRow {
             admin_frozen: gate_bits & 1 != 0,
@@ -172,43 +224,44 @@ fn decide_matches_specification_truth_table() {
             paused: gate_bits & 8 != 0,
             outside_window: gate_bits & 16 != 0,
         };
-        for self_call_ok in [false, true] {
-            for kind in kinds {
-                for valid_detail in [false, true] {
-                    let input = ContextInput {
+        check_case(
+            row,
+            ContextInput {
+                self_call_ok: true,
+                kind: CallKind::AssetTransfer,
+                valid_detail: true,
+            },
+            &mut checked_rows,
+        );
+    }
+
+    let no_gates = GateRow {
+        admin_frozen: false,
+        dms_expired: false,
+        no_policy: false,
+        paused: false,
+        outside_window: false,
+    };
+    for self_call_ok in [false, true] {
+        for kind in kinds {
+            for valid_detail in [false, true] {
+                check_case(
+                    no_gates,
+                    ContextInput {
                         self_call_ok,
                         kind,
                         valid_detail,
-                    };
-                    let config = policy(&env, row.paused, row.outside_window, row.dms_expired);
-                    let account_state = AccountState {
-                        admin_frozen: row.admin_frozen,
-                        last_heartbeat: u64::from(row.dms_expired),
-                    };
-                    let contexts = vec![&env, context(&env, self_call_ok, kind, valid_detail)];
-                    let mut ledger = Ledger::empty(&env);
-                    let actual = decide(
-                        &env,
-                        &self_address,
-                        if row.no_policy { None } else { Some(&config) },
-                        &account_state,
-                        &mut ledger,
-                        NOW,
-                        contexts,
-                    );
-                    let expected = reference_model(row, input);
-                    assert_eq!(
-                        actual.first(),
-                        Some(&expected),
-                        "decision-table mismatch: row={checked_rows}, gates={row:?}, context={input:?}, actual={actual:?}, expected={expected:?}"
-                    );
-                    checked_rows += 1;
-                }
+                    },
+                    &mut checked_rows,
+                );
             }
         }
     }
 
-    assert_eq!(checked_rows, 768, "unexpected truth-table matrix size");
+    assert_eq!(
+        checked_rows, 56,
+        "expected 32 account-gate combinations and 24 classification cases"
+    );
 }
 
 // ── Differential model of the rolling-window ledger (issue #567) ─────────
