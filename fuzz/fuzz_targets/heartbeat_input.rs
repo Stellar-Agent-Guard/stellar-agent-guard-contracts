@@ -148,7 +148,11 @@ impl Plan {
         if self.paused {
             return Some(Error::Paused);
         }
-        if self.active_window_gate {
+        // `active_from` is set to `now.saturating_add(1)` in the setup below.
+        // At `u64::MAX` that saturates back to `now`, so the gate is not
+        // actually active. Mirror the engine's `now < active_from` test instead
+        // of assuming the gate always opens.
+        if self.active_window_gate && self.now < self.now.saturating_add(1) {
             return Some(Error::OutsideActiveWindow);
         }
         self.shapes.iter().find_map(|shape| shape.denial())
