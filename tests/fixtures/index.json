@@ -276,7 +276,7 @@
       "file": "signer_rotation_boundary.json",
       "description": "Custom-account signer rotation under enforcing host auth asserts old-signer rejection, new-signer admission on heartbeat and transfer, and preserved rolling window and DMS clock across the rotation boundary.",
       "decision": "Allowed before rotation, HostSignatureTrap for old key and Allowed for new key after rotation",
-      "fallback_rationale": "Exercises rotate_agent_key and both old/new signers through the real custom-account __check_auth host path in src/integration_tests.rs (signer_rotation_custom_account_enforced_boundary_scenario). Live testnet Scenario 6 execution remains tracked under #49 and #5 with scenarios[] kept at ids 1-5 until live hashes are recorded."
+      "fallback_rationale": "Exercises rotate_agent_key and both old/new signers through the real custom-account __check_auth host path in src/integration_tests.rs (signer_rotation_custom_account_enforced_boundary_scenario). Live testnet Scenario 6 execution remains pending with scenarios[] kept at ids 1-5 until live hashes are recorded."
     }
   ]
 }
