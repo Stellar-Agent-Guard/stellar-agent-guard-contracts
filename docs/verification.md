@@ -208,7 +208,8 @@ for when to run it alongside the full `cargo test` gate.
 
 ```bash
 cargo build --release --target wasm32v1-none   # contract WASM
-cd tools/agent-tx && cargo build --release      # submission helper
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml   # submission helper
+export PATH="$PWD/tools/agent-tx/target/release:$PATH"
 ```
 
 2. Fund fresh accounts via Friendbot, deploy the guard + token, mint, and `initialize` (see setup txs above).
@@ -318,11 +319,26 @@ produces the same hash on two independent builds:
 # Expected: build A and build B hashes match.
 # Exit 0 = your environment is deterministic.
 # Exit 1 = hashes differ (see § Common mismatch causes below).
+# Exit 3 = working tree has uncommitted changes.
 ```
 
 The script builds twice into separate `CARGO_TARGET_DIR` directories so no
 artifact is shared between runs. It is the same check the `wasm-reproducible`
 CI job runs, so a local pass and a CI pass are the same statement.
+
+A hash is evidence only when it names a tree, so the script first checks
+`git status --porcelain`: with uncommitted changes it refuses to run (exit 3)
+rather than print a commit the built bytes do not correspond to. Commit or
+stash first — a hash produced from a dirty tree cannot be compared with a
+release artifact. To check determinism mid-change anyway, run it with
+`--allow-dirty`; the run is then reported as `tree=dirty` with
+`tied_to_commit=false`, and its hash must not be recorded as provenance.
+
+The last line of every run is machine-readable:
+
+```
+summary: commit=<sha> tree=clean|dirty|unknown sha256=<hash> tied_to_commit=<bool> status=reproducible|mismatch
+```
 
 ### Step 7 — verify the SBOM (optional but recommended for auditors)
 
@@ -353,6 +369,7 @@ cargo deny check advisories
 |---|---|---|
 | Local build ≠ release artifact | Different Rust channel or `Cargo.lock` state | Confirm `rustc --version` matches `provenance.txt`; ensure you built from exactly the tagged commit with `--locked` |
 | `check-wasm-reproducible.sh` exits 1 | Non-deterministic build environment | Check for `SOURCE_DATE_EPOCH` overrides, unstable `codegen-units`, or a custom `RUSTFLAGS` that enables non-deterministic optimizations |
+| `check-wasm-reproducible.sh` exits 3 | Working tree has uncommitted changes, so no commit describes the built bytes | Commit or stash the changes and re-run; use `--allow-dirty` only to test determinism, never to record a hash |
 | Hashes existed before toolchain pin (pre-pin releases) | The toolchain was `stable` (floating) when those releases were cut | Verify by checksum and `provenance.txt` only; reproducible rebuild is not possible without an exact toolchain record |
 | `sha256sum -c` prints "FAILED" | Download corrupt or truncated | Re-download over a fresh connection; check disk space |
 

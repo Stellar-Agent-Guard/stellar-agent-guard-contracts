@@ -86,8 +86,8 @@ stellar contract invoke --id <GUARD_ID> --network <NETWORK> \
 true` (pause), and an agent preflight must be blocked with the matching reason:
 
 ```bash
-cd tools/agent-tx && cargo build --release
-./target/release/agent-tx preflight --guard <GUARD_ID> --asset <SAC_ID> \
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+./tools/agent-tx/target/release/agent-tx preflight --guard <GUARD_ID> --asset <SAC_ID> \
   --to <RECIPIENT_G> --amount 1
 # → exit 1, reason `admin_frozen` or `paused`
 ```

@@ -33,8 +33,8 @@ This is the precise freeze/reversal boundary: the only way to revive a frozen ac
 The `stellar` CLI cannot invoke `heartbeat` directly because it cannot sign Soroban auth entries whose address is a contract. Use the `agent-tx` submission helper instead:
 
 ```bash
-cd tools/agent-tx && cargo build --release
-./target/release/agent-tx heartbeat \
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --agent-secret SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4
 ```
@@ -43,7 +43,7 @@ Or via the `AGENT_SECRET` environment variable:
 
 ```bash
 AGENT_SECRET=SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4 \
-  ./target/release/agent-tx heartbeat \
+  ./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
 ```
 

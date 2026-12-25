@@ -212,6 +212,11 @@ touches custom-account dispatch, authorization contexts, or `__check_auth`):
   security model is not implied, but the released WASM hash changes when the
   build channel changes, so treat the artifact as a new release (the
   reproducibility job and `provenance.txt` cover that separately).
+- **`stellar-cli` changes:** the CLI pin lives in the `version` input of
+  [`.github/workflows/host-watch.yml`](.github/workflows/host-watch.yml). When it
+  moves, update the version claims in `README.md`, `docs/installation.md`, the
+  deployment runbook, and the incident-evidence docs, and keep
+  [docs/upgrade-compatibility.md](docs/upgrade-compatibility.md) in sync.
 
 **Absence of an explicit version is itself the signal:** if this section does
 not name the protocol and SDK you are deploying, treat the model as unverified
@@ -320,8 +325,12 @@ To verify what a deployment contains:
 ## Release artifact verification
 
 Every tagged release (`v*`) publishes four assets, built only after the full
-gate suite (format, clippy, tests) went green — a failed gate blocks the
-release (see `.github/workflows/release.yml`):
+CI gate suite went green — the release workflow calls `.github/workflows/ci.yml`
+as a reusable workflow (dependency policy, format, unwrap guard, clippy,
+dev + release tests, fixture vocabulary, docs, wasm size/panic checks,
+README/docs/enforcement audits, agent-tx and benches gates, fuzz smoke, MSRV,
+and wasm reproducibility) plus the crate-version/tag check, and a failed gate
+blocks the release (see `.github/workflows/release.yml`):
 
 - `stellar_agent_guard_contracts.wasm` — the deployable contract build.
 - `stellar_agent_guard_contracts.wasm.sha256` — its SHA-256 checksum.

@@ -429,19 +429,26 @@ fn parse_call_with_symbols(
                         fname: fn_name.clone(),
                     };
                 }
-                // The guarded account must be the source of the funds. For
-                // `transfer_from` it must also be the spender: this engine does
-                // not authorize a third party spending an allowance from some
-                // other holder. A mismatch is not a partially-understood SAC
-                // transfer, so it falls through to Unknown/default-deny (issue #10).
-                let from_is_self = args
-                    .get(0u32)
-                    .is_some_and(|from| is_self_party(env, self_addr, from));
-                let spender_is_self = fn_name != fn_transfer_from
-                    || args
-                        .get(1u32)
-                        .is_some_and(|spender| is_self_party(env, self_addr, spender));
-                if !from_is_self || !spender_is_self {
+                // Party binding (issue #10, SEP-41 ordering):
+                //   - `transfer(from, to, amount)`: the guarded account must be
+                //     the `from` party (args[0]).
+                //   - `transfer_from(spender, from, to, amount)`: the guarded
+                //     account must be the `spender` (args[0]); `from` (args[1])
+                //     is the holder whose allowance the guard spends and must
+                //     decode to an `Address`.
+                // A mismatch is not a partially-understood SAC transfer, so it
+                // falls through to Unknown/default-deny.
+                let parties_ok = if fn_name == fn_transfer_from {
+                    args.get(0u32)
+                        .is_some_and(|spender| is_self_party(env, self_addr, spender))
+                        && args
+                            .get(1u32)
+                            .is_some_and(|from| Address::try_from_val(env, &from).is_ok())
+                } else {
+                    args.get(0u32)
+                        .is_some_and(|from| is_self_party(env, self_addr, from))
+                };
+                if !parties_ok {
                     return ParsedCall::Unknown {
                         contract: contract.clone(),
                         fname: fn_name.clone(),
@@ -1008,20 +1015,20 @@ mod tests {
         })
     }
 
-    /// `transfer_from` context per SPEC §6.2: `(from, spender, to, amount)`.
-    /// The `spender` occupies args[1] and must never be read as the recipient;
-    /// the recipient is args[2] and the amount is args[3].
+    /// `transfer_from` context per SEP-41 / SPEC §6.2: `(spender, from, to, amount)`.
+    /// The `spender` occupies args[0] and must be the guarded account; the holder
+    /// `from` is args[1], the recipient is args[2], and the amount is args[3].
     fn transfer_from_ctx(
         env: &Env,
         asset: u8,
-        from: u8,
         spender: u8,
+        from: u8,
         to: u8,
         amount: i128,
     ) -> Context {
         let mut args: Vec<Val> = Vec::new(env);
-        args.push_back(addr(env, from).into_val(env)); // args[0] from
-        args.push_back(addr(env, spender).into_val(env)); // args[1] spender
+        args.push_back(addr(env, spender).into_val(env)); // args[0] spender
+        args.push_back(addr(env, from).into_val(env)); // args[1] from (holder)
         args.push_back(addr(env, to).into_val(env)); // args[2] recipient
         args.push_back(amount.into_val(env)); // args[3] amount
         Context::Contract(ContractContext {
@@ -1151,12 +1158,12 @@ mod tests {
 
     // ── SPEC §6.2: `transfer_from` argument positions ─────────────────────
     //
-    // `transfer_from(from, spender, to, amount)`: the recipient is args[2] and
-    // the amount is args[3] — the spender at args[1] is *not* the recipient.
-    // Reading the wrong offset would check the allowlist against the spender
-    // (letting funds reach an unlisted destination) and debit the window with
-    // an address. These tests pin the offsets with cases where swapping them
-    // would change the verdict.
+    // `transfer_from(spender, from, to, amount)`: the guard is the spender at
+    // args[0], the holder is args[1], the recipient is args[2], and the amount
+    // is args[3] — the spender is *not* the recipient. Reading the wrong offset
+    // would check the allowlist against the spender (letting funds reach an
+    // unlisted destination) and debit the window with an address. These tests
+    // pin the offsets with cases where swapping them would change the verdict.
 
     #[test]
     fn transfer_from_extracts_recipient_from_args_2_and_amount_from_args_3() {
@@ -1164,7 +1171,7 @@ mod tests {
         let sa = self_addr(&env);
         let mut p = base_policy(&env);
         p.allow_any_recipient = true;
-        // from=self, spender=self, recipient=2, amount=5.
+        // spender=self guard, holder=self, recipient=2, amount=5.
         let ctx = transfer_from_ctx(&env, 1, 200, 200, 2, 5);
 
         let parsed = parse_call(&env, &sa, &ctx, &p);
@@ -1176,7 +1183,7 @@ mod tests {
             assert_eq!(
                 to,
                 addr(&env, 2),
-                "recipient must come from args[2], not the spender at args[1]"
+                "recipient must come from args[2], not the guard spender at args[0]"
             );
             assert_eq!(amount, 5, "amount must come from args[3]");
         }
@@ -1187,12 +1194,12 @@ mod tests {
         let env = Env::default();
         let sa = self_addr(&env);
         // Allowlist is [addr(2)]; recipient must still be read from args[2]
-        // even when args[1] is the guard itself.
+        // even when args[0] is the guard spender itself.
         let mut p = base_policy(&env);
         p.window_cap = 100;
         let mut l = Ledger::empty(&env);
         // Recipient args[2]=addr(2) is allowlisted; an off-by-one that read
-        // args[1] would compare the guard address instead.
+        // args[0] would compare the guard address instead.
         let ctx = vec![&env, transfer_from_ctx(&env, 1, 200, 200, 2, 5)];
 
         let d = decide(&env, &sa, Some(&p), &alive(), &mut l, 1000, ctx.clone());
@@ -1208,9 +1215,9 @@ mod tests {
         p.allow_any_recipient = true;
         p.blocked_recipients = vec![&env, addr(&env, 7)];
         let mut l = Ledger::empty(&env);
-        // The spender is the guard at args[1] and the blocked addr(7) is the
+        // The spender is the guard at args[0] and the blocked addr(7) is the
         // recipient at args[2]. An off-by-one that read the recipient from
-        // args[1] would miss the denylist and wrongly admit the transfer.
+        // args[0] would miss the denylist and wrongly admit the transfer.
         let ctx = vec![&env, transfer_from_ctx(&env, 1, 200, 200, 7, 5)];
 
         let d = decide(&env, &sa, Some(&p), &alive(), &mut l, 1000, ctx.clone());
@@ -1283,23 +1290,27 @@ mod tests {
     }
 
     #[test]
-    fn transfer_from_requires_the_guard_to_be_from() {
+    fn transfer_from_with_a_third_party_from_and_the_guard_as_spender_is_allowed() {
         let env = Env::default();
         let sa = self_addr(&env);
-        let p = base_policy(&env);
+        let mut p = base_policy(&env);
+        p.window_cap = 100;
         let mut l = Ledger::empty(&env);
-        // from is a third party even though the spender is the guard.
-        let ctx = transfer_from_ctx(&env, 1, 9, 200, 2, 5);
+        // SEP-41 order: spender (guard) is args[0]; the holder `from`
+        // (addr 9) is args[1]. A third-party holder is a legitimate allowance
+        // spend by the guard as spender.
+        let ctx = transfer_from_ctx(&env, 1, 200, 9, 2, 5);
 
-        assert!(matches!(
-            parse_call(&env, &sa, &ctx, &p),
-            ParsedCall::Unknown { .. }
-        ));
+        assert!(
+            matches!(
+                parse_call(&env, &sa, &ctx, &p),
+                ParsedCall::AssetTransfer { .. }
+            ),
+            "transfer_from with the guard as spender must parse as AssetTransfer"
+        );
         let d = decide(&env, &sa, Some(&p), &alive(), &mut l, 1000, vec![&env, ctx]);
-        assert!(matches!(
-            d.first().unwrap(),
-            Decision::Blocked(Error::UnknownContract)
-        ));
+        assert!(matches!(d.first().unwrap(), Decision::Allowed));
+        assert_eq!(l.total, 5, "the window is debited with the args[3] amount");
     }
 
     #[test]
@@ -1308,8 +1319,9 @@ mod tests {
         let sa = self_addr(&env);
         let p = base_policy(&env);
         let mut l = Ledger::empty(&env);
-        // from is the guard but a third party is the spender.
-        let ctx = transfer_from_ctx(&env, 1, 200, 9, 2, 5);
+        // A third party is the spender at args[0] even though the holder `from`
+        // is the guard.
+        let ctx = transfer_from_ctx(&env, 1, 9, 200, 2, 5);
 
         assert!(matches!(
             parse_call(&env, &sa, &ctx, &p),

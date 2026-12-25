@@ -88,6 +88,11 @@ stellar contract invoke --id <GUARD_ID> \
     "protocol_calls_per_window": 0,
     "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
     "protocols": [], "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+    "asset_caps": [], "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "blocked_recipients": [], "dms_grace_secs": 60, "paused": false,
+    "per_tx_cap": "100", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
     "window_cap": "150", "window_secs": 60 }'
 # → Event: EventPolicySet (event_policy_set)
 ```
@@ -103,7 +108,13 @@ Real Phase-1 policy transaction (scenarios 1–4): `6f17c5707d86754cc64f7f5adf6d
 # active_until (100) <= active_from (200) → InvalidConfig
 stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --network testnet --source-account guard_admin --send=no -- set_policy --config '{
-    "active_from": 200, "active_until": 100, ...}'
+    "active_from": 200, "active_until": 100, "allow_any_recipient": false,
+    "asset_caps": [], "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "blocked_recipients": [], "dms_grace_secs": 60, "paused": false,
+    "per_tx_cap": "100", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+    "window_cap": "150", "window_secs": 60 }'
 # → Error(Contract, #4)  (InvalidConfig)
 ```
 
@@ -120,6 +131,14 @@ stellar contract invoke --id <GUARD_ID> \
     "protocol_calls_per_window": 0,
     "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
     "protocols": [], "recipients": ["<RECIPIENT_G>"],
+stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
+  --network testnet --source-account guard_admin --send=no -- set_policy --config '{
+    "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [], "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "blocked_recipients": [], "dms_grace_secs": 60, "paused": false,
+    "per_tx_cap": "100", "protocol_calls_per_window": 0,
+    "protocols": [], "recipient_window_caps": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
     "window_cap": "150", "window_secs": 0 }'
 # → Error(Contract, #4)  (InvalidConfig)
 ```
