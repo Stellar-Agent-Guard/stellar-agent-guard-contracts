@@ -107,6 +107,10 @@ jobs:
       - name: Reproducibility script tests
         run: ./scripts/tests/check-wasm-reproducible.test.sh
 
+      # Issue #696: tests for scripts/preflight-deploy.sh stderr capture.
+      - name: Preflight deploy script tests
+        run: ./scripts/tests/preflight-deploy.test.sh
+
       # Guard deployable enforcement code. Test-only modules intentionally use
       # unwraps for fixture assertions; integration_tests.rs is also test-only.
       # The engine has individually gated test helpers before the evaluator.

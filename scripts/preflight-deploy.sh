@@ -52,6 +52,18 @@ title() { echo; echo "── $* ──"; }
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 
+# Per-run stderr capture file (issue #696). mktemp creates a unique file with
+# mode 0600, so concurrent runs cannot overwrite each other's diagnostics and
+# a predictable path in a shared /tmp cannot be pre-created or redirected.
+# The EXIT trap removes the file on every exit path.
+STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/preflight-deploy.XXXXXX")" || die "cannot create temporary stderr file"
+cleanup() {
+    if [[ -n "${STDERR_FILE:-}" ]]; then
+        rm -f -- "$STDERR_FILE"
+    fi
+}
+trap cleanup EXIT
+
 # ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
@@ -177,17 +189,17 @@ VERIFY_ARGS=(--guard "$GUARD" --network "$NETWORK")
 
 VERIFY_OUTPUT=""
 VERIFY_EXIT=0
-VERIFY_OUTPUT=$(agent-tx verify "${VERIFY_ARGS[@]}" --json 2>/tmp/preflight-stderr.txt) || VERIFY_EXIT=$?
+VERIFY_OUTPUT=$(agent-tx verify "${VERIFY_ARGS[@]}" --json 2>"$STDERR_FILE") || VERIFY_EXIT=$?
 
 if [[ $VERIFY_EXIT -eq 3 || $VERIFY_EXIT -eq 4 ]]; then
     echo "  ❌ RPC failure (exit $VERIFY_EXIT). Cannot complete preflight." >&2
-    cat /tmp/preflight-stderr.txt >&2
+    cat "$STDERR_FILE" >&2
     exit 3
 fi
 
 if [[ $VERIFY_EXIT -ne 0 ]]; then
     echo "  ❌ agent-tx verify exited $VERIFY_EXIT:" >&2
-    cat /tmp/preflight-stderr.txt >&2
+    cat "$STDERR_FILE" >&2
     exit $VERIFY_EXIT
 fi
 
