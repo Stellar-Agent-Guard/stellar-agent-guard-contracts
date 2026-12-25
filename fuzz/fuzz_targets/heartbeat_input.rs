@@ -96,6 +96,7 @@ struct Plan {
     admin_frozen: bool,
     has_policy: bool,
     paused: bool,
+    active_from: u64,
     active_window_gate: bool,
     grace: u64,
     last_heartbeat: u64,
@@ -111,14 +112,24 @@ impl Plan {
         for index in 0..shape_count {
             shapes.push(Shape::from_byte(byte_at(input, 22 + index * 2)));
         }
+        let now = u64_at(input, 13);
+        let active_from = if flags & 0b1000 != 0 {
+            now.saturating_add(1)
+        } else {
+            0
+        };
         Self {
             admin_frozen: flags & 0b0001 != 0,
             has_policy: flags & 0b0010 != 0,
             paused: flags & 0b0100 != 0,
-            active_window_gate: flags & 0b1000 != 0,
+            active_from,
+            // At `now == u64::MAX`, saturating_add(1) cannot move `active_from`
+            // past `now`, so the engine treats the window as open. Mirror that
+            // arithmetic instead of expecting a block the policy cannot express.
+            active_window_gate: active_from != 0 && now < active_from,
             grace: u64::from(u32_at(input, 1)) % (MAX_DMS_GRACE_SECS + 1),
             last_heartbeat: u64_at(input, 5),
-            now: u64_at(input, 13),
+            now,
             shapes,
         }
     }
@@ -292,11 +303,7 @@ fuzz_target!(|input: &[u8]| {
             recipient_window_caps: Vec::new(&env),
             blocked_recipients: Vec::new(&env),
             allow_any_recipient: true,
-            active_from: if plan.active_window_gate {
-                plan.now.saturating_add(1)
-            } else {
-                0
-            },
+            active_from: plan.active_from,
             active_until: 0,
             paused: plan.paused,
             dms_grace_secs: plan.grace,
