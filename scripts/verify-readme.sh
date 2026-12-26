@@ -28,19 +28,60 @@ check_info() {
 printf 'README claim verification\n'
 printf '%s\n' '=========================='
 
+# The README test-count claim is a single explicit marker
+# (`<!-- test-count: N -->`, issue #753), never scraped from prose: an
+# unrelated "N tests" phrase elsewhere in the file must not change the
+# expected count, and zero or multiple markers are themselves a failure.
+mapfile -t count_markers < <(grep -Eo '<!-- test-count: [0-9]+ -->' "$README" || true)
+expected_count=""
+if [[ "${#count_markers[@]}" -eq 1 ]]; then
+  expected_count="$(printf '%s' "${count_markers[0]}" | grep -Eo '[0-9]+')"
+fi
+
+# Reuse an existing test run when the caller already produced one (CI tees
+# its `cargo test` step to a file and passes it here), instead of rerunning
+# the whole suite in the same job. Accepts `--test-output FILE` or the
+# VERIFY_README_TEST_OUTPUT environment variable; with neither, runs
+# `cargo test` itself as before.
+test_output_file="${VERIFY_README_TEST_OUTPUT:-}"
+if [[ "${1:-}" == "--test-output" ]]; then
+  test_output_file="${2:?--test-output needs a file path}"
+elif [[ $# -gt 0 ]]; then
+  printf 'usage: %s [--test-output FILE]\n' "$0" >&2
+  exit 2
+fi
+
 test_output="$(mktemp)"
 trap 'rm -f "$test_output"' EXIT
 
-if cargo test 2>&1 | tee "$test_output" >/dev/null; then
-  expected_count="$(grep -Eo '[0-9]+ tests' "$README" | awk '{print $1}' | sort -nu | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-  actual_count="$(sed -nE 's/.*test result: ok\. ([0-9]+) passed.*/\1/p' "$test_output" | awk '{total += $1} END {print total + 0}')"
-  if [[ "$expected_count" =~ ^[0-9]+$ ]] && [[ "$actual_count" == "$expected_count" ]]; then
-    check_pass "README test count is ${actual_count}"
+test_run_ok=0
+if [[ -n "$test_output_file" ]]; then
+  if [[ -f "$test_output_file" ]]; then
+    cp "$test_output_file" "$test_output"
+    # A reused report only counts if the suite actually passed in it.
+    if grep -qE 'test result: FAILED' "$test_output"; then
+      check_fail "reused test output (${test_output_file}) contains failures, so the README test-count claim was not verified"
+    else
+      test_run_ok=1
+    fi
   else
-    check_fail "README test count claims [${expected_count}], cargo test reports ${actual_count}"
+    check_fail "test output file not found: ${test_output_file}"
   fi
+elif cargo test 2>&1 | tee "$test_output" >/dev/null; then
+  test_run_ok=1
 else
   check_fail "cargo test could not run, so the README test-count claim was not verified"
+fi
+
+if [[ "$test_run_ok" -eq 1 ]]; then
+  actual_count="$(sed -nE 's/.*test result: ok\. ([0-9]+) passed.*/\1/p' "$test_output" | awk '{total += $1} END {print total + 0}')"
+  if [[ -z "$expected_count" ]]; then
+    check_fail "README must contain exactly one <!-- test-count: N --> marker, found ${#count_markers[@]}"
+  elif [[ "$actual_count" == "$expected_count" ]]; then
+    check_pass "README test count is ${actual_count}"
+  else
+    check_fail "README test-count marker claims ${expected_count}, cargo test reports ${actual_count}"
+  fi
 fi
 
 if [[ -f "$WASM" ]]; then
