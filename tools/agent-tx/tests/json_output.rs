@@ -679,7 +679,10 @@ fn expect_reason_requires_expect_blocked_and_a_valid_symbol() {
     args.extend(["--expect-reason", "heartbeat_expired"]);
     let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stdout.is_empty(), "a usage error prints no report: {stdout}");
+    assert!(
+        stdout.is_empty(),
+        "a usage error prints no report: {stdout}"
+    );
     assert!(
         stderr.contains("--expect-reason requires --expect-blocked"),
         "{stderr}"
@@ -697,7 +700,10 @@ fn expect_reason_requires_expect_blocked_and_a_valid_symbol() {
         let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
         assert_eq!(code, Some(1), "{bad}: {stderr}");
         assert!(stdout.is_empty(), "{bad}: {stdout}");
-        assert!(stderr.contains("invalid --expect-reason"), "{bad}: {stderr}");
+        assert!(
+            stderr.contains("invalid --expect-reason"),
+            "{bad}: {stderr}"
+        );
         assert!(requests.lock().expect("record lock").is_empty(), "{bad}");
     }
 }

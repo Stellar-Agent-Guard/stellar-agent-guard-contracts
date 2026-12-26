@@ -3147,7 +3147,7 @@ mod tests {
             rpc: Rpc::new(String::new(), DEFAULT_RPC_TIMEOUT),
             passphrase: Network::Testnet.passphrase().to_string(),
             passphrase_source: "default testnet preset",
-            guard,
+            guard: guard.clone(),
             secret: Some(VALID_SECRET.to_string()),
             expect_blocked: true,
             expect_reason: Some("per_tx_cap_exceeded".to_string()),
@@ -5503,10 +5503,8 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
             }
             "--expect-blocked" => expect_blocked = true,
             "--expect-reason" => {
-                let raw = cli.value_expected(
-                    "--expect-reason",
-                    "reason symbol e.g. per_tx_cap_exceeded",
-                )?;
+                let raw = cli
+                    .value_expected("--expect-reason", "reason symbol e.g. per_tx_cap_exceeded")?;
                 expect_reason = Some(parse_expect_reason(&raw)?);
             }
             "--json" => json = true,
