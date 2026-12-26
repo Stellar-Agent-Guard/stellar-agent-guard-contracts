@@ -16,7 +16,7 @@ rehearsing the ceremony on testnet.
 | Admin (`Admin`, `Address`) | instance storage, set at `initialize` | two-step handover: `propose_admin_rotation` (current admin) → `confirm_admin_rotation` (pending admin); `cancel_admin_rotation` aborts | ✅ Available — see [Admin rotation ceremony](#admin-rotation-ceremony-two-step-handover) |
 
 The admin address is written by `initialize` (`src/lib.rs`) and changed only
-by the two-step handover below (SPEC §7.2,
+by the two-step handover below (SPEC §7.0,
 [function reference](functions/admin-rotation.md)). The ceremony is
 deliberately two transactions: the confirmation must be signed by the
 **incoming** admin, which proves the new key is live and makes a typo'd

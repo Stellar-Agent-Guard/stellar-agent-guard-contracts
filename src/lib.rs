@@ -1194,7 +1194,7 @@ mod policy_engine_type {
             emit_agent_rotated(&env, &admin, &old_pubkey, &new_pubkey);
         }
 
-        // ── Admin rotation (two-step handover, SPEC §7.2) ───────────────────────────
+        // ── Admin rotation (two-step handover, SPEC §7.0) ───────────────────────────
 
         /// Proposes a new policy admin. The current admin stays fully authoritative
         /// until the proposal is confirmed, so a typo'd proposal locks out nothing:

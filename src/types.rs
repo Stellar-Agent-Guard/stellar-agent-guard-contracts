@@ -636,7 +636,7 @@ pub enum DataKey {
     /// Instance: one-time flag for `initialize`.
     Initialized,
     /// Instance: policy admin; set at `initialize`, rotated via the
-    /// two-step `propose_admin_rotation` / `confirm_admin_rotation` (§7.2).
+    /// two-step `propose_admin_rotation` / `confirm_admin_rotation` (§7.0).
     Admin,
     /// Instance: proposed admin awaiting confirmation by
     /// `confirm_admin_rotation`; absent means no rotation is pending.
