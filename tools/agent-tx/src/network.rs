@@ -26,6 +26,7 @@ pub enum Network {
 pub const DEFAULT_NETWORK: Network = Network::Testnet;
 
 impl Network {
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Testnet => "testnet",
@@ -36,6 +37,12 @@ impl Network {
 
     pub const NAMES: [&'static str; 3] = ["testnet", "futurenet", "mainnet"];
 
+    /// Parse a named network preset.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message listing the accepted names when `value` is not one of
+    /// `testnet`, `futurenet`, or `mainnet`.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.to_ascii_lowercase().as_str() {
             "testnet" => Ok(Self::Testnet),
@@ -48,6 +55,7 @@ impl Network {
         }
     }
 
+    #[must_use]
     pub const fn rpc_url(self) -> &'static str {
         match self {
             Self::Testnet => "https://soroban-testnet.stellar.org",
@@ -56,6 +64,7 @@ impl Network {
         }
     }
 
+    #[must_use]
     pub const fn passphrase(self) -> &'static str {
         match self {
             Self::Testnet => "Test SDF Network ; September 2015",
@@ -79,10 +88,14 @@ impl Network {
         let host_port = authority
             .rsplit_once('@')
             .map_or(authority, |(_, host)| host);
-        let (host, port) = match host_port.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => (host, port.parse::<u16>().ok()?),
-            _ => (host_port, 443),
-        };
+        let mut host = host_port;
+        let mut port = 443u16;
+        let split = host_port.rsplit_once(':');
+        let endpoint = split.filter(|(host, _)| !host.contains(':'));
+        if let Some((candidate_host, candidate_port)) = endpoint {
+            host = candidate_host;
+            port = candidate_port.parse::<u16>().ok()?;
+        }
         if port != 443 {
             return None;
         }
@@ -124,6 +137,12 @@ pub struct Endpoint {
 
 /// Turn the three endpoint flags into one answer, kept apart from argument
 /// collection so the subcommand flags and `guards add` share one rule set.
+///
+/// # Errors
+///
+/// Returns a message when the network name is unknown, when both `--network`
+/// and `--rpc-url` are given, or when a custom `--rpc-url` lacks an explicit
+/// passphrase.
 pub fn resolve_endpoint(
     network: Option<&str>,
     rpc_url: Option<&str>,
@@ -192,6 +211,8 @@ pub fn resolve_endpoint(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::wildcard_imports)] // tests use the module's full surface
+
     use super::*;
 
     #[test]

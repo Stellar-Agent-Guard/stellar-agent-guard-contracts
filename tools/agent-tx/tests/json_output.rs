@@ -7,6 +7,10 @@
 //! stderr), and the untouched prose on stdout without it, which is the
 //! guarantee the fixtures prose depends on.
 
+#![allow(clippy::too_many_lines)] // end-to-end fixtures read top to bottom
+#![allow(clippy::similar_names)] // fixture and stub names track their encoded values
+#![allow(clippy::wildcard_imports)] // tests use the whole XDR model
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
@@ -265,7 +269,7 @@ fn json_mode_writes_exactly_one_simulated_check_object_to_stdout() {
     // `check` sends no auth entry, so a successful simulation is not a policy
     // verdict and must not report `outcome: allowed` (issue #691).
     assert_eq!(value["outcome"], "simulated");
-    assert_eq!(value["auth_checked"], false, "{value}");
+    assert_eq!(value["auth_checked"].as_bool(), Some(false), "{value}");
     let note = value["note"].as_str().expect("note explains the caveat");
     assert!(note.contains("no authorization entry"), "{note}");
     assert!(note.contains("__check_auth"), "{note}");
@@ -398,7 +402,7 @@ fn status_result(fields: &[(&str, ScVal)]) -> Value {
             val: val.clone(),
         })
         .collect();
-    entries.sort_by(|a, b| a.key.cmp(&b.key));
+    entries.sort_by_key(|entry| entry.key.clone());
     let map = ScVal::Map(Some(ScMap(entries.try_into().expect("entry count"))));
     json!({
         "minResourceFee": "100",
@@ -423,9 +427,10 @@ fn full_status(window_remaining: ScVal, heartbeat_expires_at: ScVal) -> Vec<(&'s
 }
 
 fn i128_val(n: i128) -> ScVal {
+    let bytes = n.to_le_bytes();
     ScVal::I128(Int128Parts {
-        hi: (n >> 64) as i64,
-        lo: n as u64,
+        hi: i64::from_le_bytes(bytes[8..].try_into().expect("high i128 word")),
+        lo: u64::from_le_bytes(bytes[..8].try_into().expect("low i128 word")),
     })
 }
 
@@ -466,6 +471,77 @@ fn status_prints_the_contracts_full_eleven_field_snapshot() {
             "one read-only simulation of the contract's own `status()`"
         );
     }
+}
+
+/// A `status()` result for a heartbeat scenario. The contract uses a strict
+/// `now - last_heartbeat > dms_grace_secs` test and treats `last_heartbeat == 0`
+/// as never armed, so the caller supplies the contract's own `expired` answer.
+fn heartbeat_status(
+    last_heartbeat: u64,
+    now: u64,
+    grace: u64,
+    expired: bool,
+    heartbeat_expires_at: ScVal,
+) -> Vec<(&'static str, ScVal)> {
+    vec![
+        ("has_policy", ScVal::Bool(true)),
+        ("policy_revision", ScVal::U64(1)),
+        ("admin_frozen", ScVal::Bool(false)),
+        ("heartbeat_expired", ScVal::Bool(expired)),
+        ("last_heartbeat", ScVal::U64(last_heartbeat)),
+        ("now", ScVal::U64(now)),
+        ("paused", ScVal::Bool(false)),
+        ("window_remaining", i128_val(500)),
+        ("outside_active_window", ScVal::Bool(false)),
+        ("dms_grace_secs", ScVal::U64(grace)),
+        ("heartbeat_expires_at", heartbeat_expires_at),
+    ]
+}
+
+#[test]
+fn status_treats_zero_last_heartbeat_as_not_armed_like_the_contract() {
+    let fields = heartbeat_status(0, 1_788_855_300, 3_600, false, ScVal::Void);
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(false), "{value}");
+    assert_eq!(value["last_heartbeat"], 0, "{value}");
+    assert!(value["heartbeat_expires_at"].is_null(), "{value}");
+}
+
+#[test]
+fn status_keeps_the_heartbeat_boundary_not_expired_like_the_contract() {
+    let last_heartbeat = 1_788_855_212;
+    let grace = 3_600;
+    let boundary = last_heartbeat + grace;
+    let fields = heartbeat_status(last_heartbeat, boundary, grace, false, ScVal::U64(boundary));
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(false), "{value}");
+    assert_eq!(value["now"], boundary, "{value}");
+    assert_eq!(value["heartbeat_expires_at"], boundary, "{value}");
+}
+
+#[test]
+fn status_reports_an_expired_heartbeat_past_the_grace_boundary() {
+    let last_heartbeat = 1_788_855_212;
+    let grace = 3_600;
+    let expires_at = last_heartbeat + grace;
+    let now = expires_at + 1;
+    let fields = heartbeat_status(last_heartbeat, now, grace, true, ScVal::U64(expires_at));
+    let (url, _) = stub_rpc(status_result(&fields));
+    let (stdout, stderr, code) = run_cli(&url, &["status"], None);
+
+    assert_eq!(code, Some(0), "{stderr}");
+    let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
+    assert_eq!(value["heartbeat_expired"].as_bool(), Some(true), "{value}");
+    assert_eq!(value["now"], now, "{value}");
+    assert_eq!(value["heartbeat_expires_at"], expires_at, "{value}");
 }
 
 #[test]
@@ -510,7 +586,7 @@ fn status_json_shape_covers_missing_policy_state() {
     assert!(stderr.is_empty(), "status writes no extra prose: {stderr}");
     let value: Value = serde_json::from_str(&stdout).expect("stdout is one JSON object");
     assert_eq!(value.as_object().expect("object").len(), 11, "{value}");
-    assert_eq!(value["has_policy"], false);
+    assert_eq!(value["has_policy"].as_bool(), Some(false), "{value}");
     assert_eq!(value["policy_revision"], 0);
     assert_eq!(value["now"], 1_005);
     assert!(value["window_remaining"].is_null(), "{value}");
@@ -1058,16 +1134,20 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
     assert_eq!(value["guard"], VALID_GUARD);
     assert_eq!(value["ledger"], 1_020);
-    assert_eq!(value["initialized"], true);
+    assert_eq!(value["initialized"].as_bool(), Some(true), "{value}");
     assert_eq!(value["admin"], VALID_RECIPIENT);
     assert_eq!(value["agent_pubkey"], "cd".repeat(32));
     assert_eq!(value["policy_version"], 2);
     assert_eq!(value["policy_hash"], "ab".repeat(32));
     assert!(value.get("network").is_none(), "{value}");
-    assert_eq!(value["status"]["has_policy"], true);
+    assert_eq!(
+        value["status"]["has_policy"].as_bool(),
+        Some(true),
+        "{value}"
+    );
     assert_eq!(value["status"]["policy_revision"], 3);
     assert_eq!(value["status"]["window_remaining"], 500);
-    assert_eq!(value["status"]["paused"], true);
+    assert_eq!(value["status"]["paused"].as_bool(), Some(true), "{value}");
 
     // 2. Missing policy (NO_POLICY_DIGEST, null policy_version, null window_remaining)
     let missing_fields = vec![
@@ -1116,10 +1196,14 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(stdout.lines().count(), 1, "single-line JSON: {stdout}");
     let value: Value = serde_json::from_str(&stdout).expect("stdout is single JSON object");
-    assert_eq!(value["initialized"], true);
+    assert_eq!(value["initialized"].as_bool(), Some(true), "{value}");
     assert!(value["policy_version"].is_null(), "{value}");
     assert_eq!(value["policy_hash"], NO_POLICY_DIGEST_HEX);
-    assert_eq!(value["status"]["has_policy"], false);
+    assert_eq!(
+        value["status"]["has_policy"].as_bool(),
+        Some(false),
+        "{value}"
+    );
     assert!(value["status"]["window_remaining"].is_null(), "{value}");
     assert_eq!(value["ledger"], 1_025);
 }
@@ -1184,8 +1268,7 @@ fn cli_exits_with_classified_error_on_malformed_rpc_responses() {
 fn guards_add_cli_rejects_duplicate_before_contacting_rpc() {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let reg_path = std::env::temp_dir().join(format!(
         "agent_tx_cli_dup_{}_{nanos}.json",
         std::process::id()

@@ -1,4 +1,4 @@
-//! StrKey input validation (issue #52).
+//! `StrKey` input validation (issue #52).
 //!
 //! Nothing in this module performs I/O, which is what makes "malformed input
 //! never reaches an RPC" testable: `agent-tx` validates every address-typed
@@ -7,7 +7,7 @@
 //!
 //! # Network-vs-prefix policy
 //!
-//! A StrKey's leading character comes from its version byte, which encodes the
+//! A `StrKey`'s leading character comes from its version byte, which encodes the
 //! *key type* (`G` account, `C` contract, `S` secret seed) and never the
 //! network. The same Ed25519 key has the same string form on testnet,
 //! futurenet and mainnet, so no prefix check can tell a "testnet address" from
@@ -29,7 +29,10 @@ pub(crate) const VER_SECRET: u8 = 0x90;
 const STRKEY_LEN: usize = 56;
 
 fn in_alphabet(c: char) -> bool {
-    c.is_ascii() && !c.is_ascii_lowercase() && B32.contains(&(c.to_ascii_uppercase() as u8))
+    let upper = c.to_ascii_uppercase();
+    c.is_ascii()
+        && !c.is_ascii_lowercase()
+        && B32.contains(&u8::try_from(u32::from(upper)).expect("ASCII character"))
 }
 
 /// Which kind of key a flag expects.
@@ -70,7 +73,7 @@ impl KeyKind {
     }
 }
 
-/// The leading character a StrKey with this version byte renders as. StrKey is
+/// The leading character a `StrKey` with this version byte renders as. `StrKey` is
 /// base-32 over `version || payload || crc`, so it carries the top 5 bits of
 /// the version byte.
 fn prefix_for(version: u8) -> char {
@@ -86,9 +89,14 @@ fn version_name(version: u8) -> String {
     }
 }
 
-/// Decode a StrKey into `(version byte, 32-byte payload)`, checking the
+/// Decode a `StrKey` into `(version byte, 32-byte payload)`, checking the
 /// alphabet, the length, and the CRC16-XModem checksum. The error names the
 /// broken rule in terms an operator can act on.
+///
+/// # Errors
+///
+/// Returns a description of the first broken rule: empty input, a character
+/// outside the alphabet, the wrong length, invalid base-32, or a bad checksum.
 pub fn decode_strkey(value: &str) -> Result<(u8, [u8; 32]), String> {
     if value.is_empty() {
         return Err("the value is empty".to_string());
@@ -138,6 +146,11 @@ pub fn decode_strkey(value: &str) -> Result<(u8, [u8; 32]), String> {
 
 /// Validate one address-typed CLI value against the rule for `kind`. Every
 /// rejection names the field and the rule it broke.
+///
+/// # Errors
+///
+/// Returns a message naming the field, the invalid value, and the expected
+/// `StrKey` rule when decoding fails or the key type is not accepted.
 pub fn validate_key(field: &str, kind: KeyKind, value: &str) -> Result<[u8; 32], String> {
     let (version, key) = decode_strkey(value).map_err(|reason| {
         format!(
@@ -157,6 +170,8 @@ pub fn validate_key(field: &str, kind: KeyKind, value: &str) -> Result<[u8; 32],
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::wildcard_imports)] // tests use the module's full surface
+
     use super::*;
     use crate::{account_strkey, contract_strkey};
 
