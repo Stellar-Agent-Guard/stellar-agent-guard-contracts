@@ -17,7 +17,7 @@ ed25519-dalek = "2"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = "2"
+ureq = "3"
 hex = "0.4"
 dirs = "7"
 # OS randomness for the low half of the guard auth nonce (see `fresh_auth_nonce`).
