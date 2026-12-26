@@ -75,7 +75,7 @@ bearer token:
   every outstanding grant, exactly as it can spend under policy today.
 - A grant can only affect **monetary limits on an already-admissible SAC
   `transfer` / `transfer_from`**. It cannot authorize `UnknownContract`,
-  `CreateContract`, `AssetOther`, a non-`heartbeat` self-call, a protocol call,
+  `CreateContract`, `AssetOther`, a self-call outside the §6.1 allowlist, a protocol call,
   or a recipient/asset the policy would otherwise reject.
 - A grant cannot bypass `AdminFrozen`, DMS expiry, `NoPolicy`, `paused`, the
   active window, the asset allowlist, the recipient allowlist/denylist, or

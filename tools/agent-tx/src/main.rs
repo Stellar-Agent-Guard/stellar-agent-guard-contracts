@@ -411,15 +411,33 @@ impl Rpc {
                 }
             }
         })?;
-        let json: serde_json::Value =
-            serde_json::from_str(&response_body).map_err(|error| RpcError {
-                method: method.to_string(),
-                kind: RpcFailureKind::InvalidResponse,
-                http_status: Some(status),
-                json_rpc_code: None,
-                message: format!("response is not valid JSON: {error}"),
-            })?;
-        if let Some(err) = json.get("error") {
+        let json: serde_json::Value = match serde_json::from_str(&response_body) {
+            Ok(json) => json,
+            Err(_) if !(200..300).contains(&status) => {
+                let body = response_body.trim();
+                return Err(RpcError {
+                    method: method.to_string(),
+                    kind: RpcFailureKind::Http,
+                    http_status: Some(status),
+                    json_rpc_code: None,
+                    message: if body.is_empty() {
+                        "empty response body".to_string()
+                    } else {
+                        body.to_string()
+                    },
+                });
+            }
+            Err(error) => {
+                return Err(RpcError {
+                    method: method.to_string(),
+                    kind: RpcFailureKind::InvalidResponse,
+                    http_status: Some(status),
+                    json_rpc_code: None,
+                    message: format!("response is not valid JSON: {error}"),
+                });
+            }
+        };
+        if let Some(err) = json.get("error").filter(|err| !err.is_null()) {
             return Err(RpcError {
                 method: method.to_string(),
                 kind: RpcFailureKind::JsonRpc,
@@ -2214,11 +2232,11 @@ fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), St
     Ok(())
 }
 
-fn cmd_guards_list() {
-    let reg = load_registry();
+fn cmd_guards_list() -> Result<(), String> {
+    let reg = load_registry().map_err(|error| error.to_string())?;
     if reg.guards.is_empty() {
         println!("No guards registered. Use `agent-tx guards add <alias> <address> <admin>`");
-        return;
+        return Ok(());
     }
     println!("Registered guards:");
     for g in &reg.guards {
@@ -2232,6 +2250,7 @@ fn cmd_guards_list() {
             g.alias, g.address, g.admin, default_mark
         );
     }
+    Ok(())
 }
 
 fn cmd_guards_remove(cli: &mut Cli) -> Result<(), String> {
@@ -2241,7 +2260,7 @@ fn cmd_guards_remove(cli: &mut Cli) -> Result<(), String> {
         print_guards_subcommand_help("remove");
         return Ok(());
     }
-    let mut reg = load_registry();
+    let mut reg = load_registry().map_err(|error| error.to_string())?;
     let idx = reg
         .guards
         .iter()
@@ -2251,7 +2270,7 @@ fn cmd_guards_remove(cli: &mut Cli) -> Result<(), String> {
     if reg.default.as_ref() == Some(&alias) {
         reg.default = reg.guards.first().map(|g| g.alias.clone());
     }
-    save_registry(&reg);
+    save_registry(&reg)?;
     println!("Removed guard '{alias}'");
     Ok(())
 }
@@ -2263,12 +2282,12 @@ fn cmd_guards_set_default(cli: &mut Cli) -> Result<(), String> {
         print_guards_subcommand_help("set-default");
         return Ok(());
     }
-    let mut reg = load_registry();
+    let mut reg = load_registry().map_err(|error| error.to_string())?;
     if !reg.guards.iter().any(|g| g.alias == alias) {
         return Err("alias not found".into());
     }
     reg.default = Some(alias.clone());
-    save_registry(&reg);
+    save_registry(&reg)?;
     println!("Default guard set to '{alias}'");
     Ok(())
 }
@@ -2277,7 +2296,7 @@ fn resolve_guard(guard_arg: Option<&str>) -> Result<String, String> {
     if let Some(g) = guard_arg {
         return Ok(g.to_string());
     }
-    let reg = load_registry();
+    let reg = load_registry().map_err(|error| error.to_string())?;
     if let Some(default) = reg.default {
         if let Some(g) = reg.guards.iter().find(|g| g.alias == default) {
             return Ok(g.address.clone());
@@ -2911,6 +2930,143 @@ mod tests {
             .post("getLatestLedger", serde_json::json!({}))
             .expect("mock answers");
         assert_eq!(result["sequence"], 1);
+    }
+
+    // ── JSON-RPC response handling (issue #703) ──────────────────────────
+
+    /// A loopback endpoint that answers one request with exactly `status` and
+    /// `body`, so response parsing can be pinned against arbitrary payloads.
+    fn stub_http(status: &str, body: &str) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let url = format!("http://{}", listener.local_addr().expect("local addr"));
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: \
+             {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut header_reader =
+                BufReader::new(stream.try_clone().expect("clone stream for headers"));
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                if header_reader.read_line(&mut line).expect("read header") == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if trimmed.to_ascii_lowercase().starts_with("content-length:") {
+                    content_length = trimmed[15..].trim().parse().unwrap_or(0);
+                }
+            }
+            let mut request_body = vec![0u8; content_length];
+            let _ = header_reader.read_exact(&mut request_body);
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        url
+    }
+
+    fn rpc_post_response(
+        status: &str,
+        body: &str,
+        method: &str,
+    ) -> Result<serde_json::Value, RpcError> {
+        let url = stub_http(status, body);
+        Rpc::new(url, Duration::from_secs(5)).post(method, serde_json::json!({}))
+    }
+
+    #[test]
+    fn rpc_post_accepts_null_error_member_as_success() {
+        let result = rpc_post_response(
+            "200 OK",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sequence":42},"error":null}"#,
+            "getLatestLedger",
+        )
+        .expect("error:null is a successful response");
+        assert_eq!(result["sequence"], 42);
+    }
+
+    #[test]
+    fn rpc_post_accepts_omitted_error_member_as_success() {
+        let result = rpc_post_response(
+            "200 OK",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"sequence":7}}"#,
+            "getLatestLedger",
+        )
+        .expect("an omitted error member is a successful response");
+        assert_eq!(result["sequence"], 7);
+    }
+
+    #[test]
+    fn rpc_post_classifies_structured_json_rpc_error() {
+        let err = rpc_post_response(
+            "400 Bad Request",
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params","data":{"field":"keys"}}}"#,
+            "getLedgerEntries",
+        )
+        .expect_err("a structured error object is a JSON-RPC error");
+        assert_eq!(err.kind, RpcFailureKind::JsonRpc, "{err:?}");
+        assert_eq!(err.exit_code(), 4);
+        assert_eq!(err.http_status, Some(400));
+        assert_eq!(err.json_rpc_code, Some(serde_json::json!(-32602)));
+        assert_eq!(err.message, "invalid params");
+        assert!(err.to_string().contains("JSON-RPC code -32602"));
+    }
+
+    #[test]
+    fn rpc_post_preserves_http_non_2xx_status_and_body() {
+        let err = rpc_post_response(
+            "503 Service Unavailable",
+            "upstream overloaded",
+            "getLatestLedger",
+        )
+        .expect_err("a non-2xx response is an HTTP failure");
+        assert_eq!(err.kind, RpcFailureKind::Http, "{err:?}");
+        assert_eq!(err.exit_code(), 3);
+        assert_eq!(err.http_status, Some(503));
+        assert!(err.message.contains("upstream overloaded"), "{err:?}");
+
+        let err = rpc_post_response(
+            "500 Internal Server Error",
+            r#"{"jsonrpc":"2.0","id":1,"result":{},"error":null}"#,
+            "getLatestLedger",
+        )
+        .expect_err("a non-2xx response is not a success even with error:null");
+        assert_eq!(err.kind, RpcFailureKind::Http, "{err:?}");
+        assert_eq!(err.http_status, Some(500));
+        assert!(err.message.contains("result"), "{err:?}");
+    }
+
+    #[test]
+    fn rpc_post_rejects_malformed_responses() {
+        let cases = [
+            ("200 OK", "not json", "not valid JSON"),
+            (
+                "200 OK",
+                r#"{"jsonrpc":"2.0","id":1,"error":null}"#,
+                "did not contain a result",
+            ),
+            (
+                "200 OK",
+                r#"{"jsonrpc":"2.0","id":1}"#,
+                "did not contain a result",
+            ),
+            ("200 OK", r#"{"foo":"bar"}"#, "did not contain a result"),
+        ];
+        for (status, body, expected) in cases {
+            let err = rpc_post_response(status, body, "getLatestLedger")
+                .expect_err("a malformed response must not be a success");
+            assert_eq!(err.kind, RpcFailureKind::InvalidResponse, "{body}: {err:?}");
+            assert_eq!(err.exit_code(), 4);
+            assert!(err.message.contains(expected), "{body}: {err:?}");
+        }
     }
 
     #[test]
@@ -6155,10 +6311,7 @@ fn run_guards(argv: &[String]) {
     };
     let result = match subcommand.as_str() {
         "add" => cmd_guards_add(&mut cli),
-        "list" => {
-            cmd_guards_list();
-            Ok(())
-        }
+        "list" => cmd_guards_list(),
         "remove" => cmd_guards_remove(&mut cli),
         "set-default" => cmd_guards_set_default(&mut cli),
         other => Err(format!(

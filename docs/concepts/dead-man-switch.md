@@ -113,8 +113,8 @@ t=80:    transfer → Blocked (80 - 10 = 70 > 60, HeartbeatExpired)
 t=80:    heartbeat → Blocked (heartbeat after grace expired)
 t=80:    admin unfreeze() → LastHeartbeat = 80, AdminFrozen = false
 t=85:    heartbeat → Allowed (agent keeps it alive)
-t=150:   transfer → Allowed (150 - 85 = 65 < 60? No — wait, 65 > 60)
-         → Actually blocked again unless another heartbeat
+t=150:   transfer → Blocked (150 - 85 = 65 > 60, HeartbeatExpired)
+         → Needs another heartbeat within grace to stay active
 ```
 
 ## Relationship to other gates
