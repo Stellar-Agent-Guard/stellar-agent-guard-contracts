@@ -769,6 +769,26 @@ pub(crate) fn lint_policy(policy: &Policy, guard: Option<&str>) -> Vec<Finding> 
                 );
             }
         }
+        for (i, rc) in policy.recipient_window_caps.iter().enumerate() {
+            if rc.recipient == guard {
+                push(
+                    &mut out,
+                    Error,
+                    &format!("/recipient_window_caps/{i}/recipient"),
+                    "is the guard's own address",
+                );
+            }
+        }
+        for (i, ac) in policy.asset_caps.iter().enumerate() {
+            if ac.asset == guard {
+                push(
+                    &mut out,
+                    Error,
+                    &format!("/asset_caps/{i}/asset"),
+                    "is the guard's own address",
+                );
+            }
+        }
     }
     for (i, rc) in policy.recipient_window_caps.iter().enumerate() {
         let path = format!("/recipient_window_caps/{i}");
@@ -1334,6 +1354,53 @@ mod tests {
         let policy = parse_policy(&doc).unwrap();
         let findings = lint_policy(&policy, Some(ASSET));
         assert!(has(&findings, Severity::Error, "/assets/0"));
+    }
+
+    fn has_self_address_finding(findings: &[Finding], path: &str) -> bool {
+        findings.iter().any(|f| {
+            f.severity == Severity::Error
+                && f.path == path
+                && f.message == "is the guard's own address"
+        })
+    }
+
+    #[test]
+    fn guard_address_in_recipient_window_caps_is_an_error_when_guard_is_given() {
+        let mut doc = base();
+        doc["recipients"] = json!([]);
+        doc["recipient_window_caps"] = json!([{ "recipient": RECV, "cap": "50" }]);
+        let policy = parse_policy(&doc).unwrap();
+        let findings = lint_policy(&policy, Some(RECV));
+        assert!(has_self_address_finding(
+            &findings,
+            "/recipient_window_caps/0/recipient"
+        ));
+    }
+
+    #[test]
+    fn guard_address_in_asset_caps_is_an_error_when_guard_is_given() {
+        let mut doc = base();
+        doc["assets"] = json!([ASSET, PROTO]);
+        doc["asset_caps"] = json!([{ "asset": PROTO, "per_tx_cap": "5" }]);
+        let policy = parse_policy(&doc).unwrap();
+        let findings = lint_policy(&policy, Some(PROTO));
+        assert!(has_self_address_finding(&findings, "/asset_caps/0/asset"));
+    }
+
+    #[test]
+    fn guard_address_absent_from_cap_collections_has_no_self_address_error() {
+        let mut doc = base();
+        doc["recipient_window_caps"] = json!([{ "recipient": RECV, "cap": "50" }]);
+        doc["asset_caps"] = json!([{ "asset": ASSET, "per_tx_cap": "5" }]);
+        let policy = parse_policy(&doc).unwrap();
+        // PROTO is a valid guard address (C...) that appears in neither cap
+        // collection.
+        let findings = lint_policy(&policy, Some(PROTO));
+        assert!(!has_self_address_finding(
+            &findings,
+            "/recipient_window_caps/0/recipient"
+        ));
+        assert!(!has_self_address_finding(&findings, "/asset_caps/0/asset"));
     }
 
     /// The CLI half of the shared-vector pin: for every vector, the file's
