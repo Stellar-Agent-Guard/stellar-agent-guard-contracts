@@ -21,7 +21,7 @@ ureq = "2"
 hex = "0.4"
 dirs = "7"
 # OS randomness for the low half of the guard auth nonce (see `fresh_auth_nonce`).
-getrandom = "0.2"
+getrandom = "0.4"
 
 # Issue #399: agent-tx is CI-gated (fmt/clippy/test/build) like the root crate.
 # Issue #698: this tool signs and submits fund-moving authorizations, so it
