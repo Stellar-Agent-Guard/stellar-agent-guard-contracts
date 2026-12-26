@@ -12,7 +12,7 @@ description = "Preflight, sign, and submit Soroban txs for the stellar-agent-gua
 # re-simulate (real __check_auth enforcement) -> optionally submit. See README.md.
 
 [dependencies]
-stellar-xdr = { version = "27", features = ["base64", "std"] }
+stellar-xdr = { version = "30", features = ["base64", "std"] }
 ed25519-dalek = "2"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
