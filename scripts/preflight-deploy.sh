@@ -17,7 +17,13 @@
 #       --admin      <ADMIN_G>           \  # G... expected admin address
 #       [--policy-hash <64-hex-chars>]   \  # expected policy digest (optional)
 #       [--agent-pubkey <64-hex-chars>]  \  # expected agent pubkey (optional)
-#       [--rpc-url <url>]                \  # override the network preset
+#       [--rpc-url <url>]                \  # custom endpoint; cannot be combined with --network in verify
+#       [--network-passphrase <phrase>]  \  # passphrase for a custom endpoint
+#
+# Network selection: pass a named --network preset or a custom --rpc-url.
+# When --rpc-url is set, the script passes only --rpc-url (never --network) to
+# `agent-tx verify`; a custom endpoint that is not a known preset also needs
+# --network-passphrase. Values are forwarded as single arguments.
 #
 # Exit codes:
 #   0 — all checks passed
@@ -73,7 +79,8 @@ NETWORK="testnet"
 EXPECTED_ADMIN=""
 EXPECTED_POLICY_HASH=""
 EXPECTED_AGENT_PUBKEY=""
-RPC_URL_FLAG=""
+RPC_URL=""
+NETWORK_PASSPHRASE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -94,7 +101,10 @@ while [[ $# -gt 0 ]]; do
             EXPECTED_AGENT_PUBKEY="$2";  shift 2 ;;
         --rpc-url)
             [[ $# -ge 2 ]] || die "--rpc-url requires a value"
-            RPC_URL_FLAG="--rpc-url $2"; shift 2 ;;
+            RPC_URL="$2";                 shift 2 ;;
+        --network-passphrase)
+            [[ $# -ge 2 ]] || die "--network-passphrase requires a value"
+            NETWORK_PASSPHRASE="$2";     shift 2 ;;
         -h|--help)
             sed -n '2,/^set/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
             exit 0
@@ -165,11 +175,13 @@ if [[ -n "$EXPECTED_AGENT_PUBKEY" ]]; then
 fi
 
 # Network must be a known preset (unless --rpc-url is set)
-if [[ -z "$RPC_URL_FLAG" ]]; then
+if [[ -z "$RPC_URL" ]]; then
     case "$NETWORK" in
         testnet|futurenet|mainnet) pass "Network '$NETWORK' is a known preset" ;;
         *) fail "Network '$NETWORK' is not a known preset (testnet|futurenet|mainnet); use --rpc-url for a custom endpoint" ;;
     esac
+else
+    pass "Custom RPC endpoint supplied — skipping preset network validation"
 fi
 
 # Warn on mainnet: contract is unaudited
@@ -183,9 +195,18 @@ fi
 
 title "Live contract state (agent-tx verify — read-only, no secrets)"
 
-VERIFY_ARGS=(--guard "$GUARD" --network "$NETWORK")
-# shellcheck disable=SC2206
-[[ -n "$RPC_URL_FLAG" ]] && VERIFY_ARGS+=($RPC_URL_FLAG)
+# agent-tx rejects --network together with --rpc-url, so send exactly one
+# endpoint selector. Each value is a separate array element so URLs and
+# passphrases containing spaces stay a single argument.
+VERIFY_ARGS=(--guard "$GUARD")
+if [[ -n "$RPC_URL" ]]; then
+    VERIFY_ARGS+=(--rpc-url "$RPC_URL")
+else
+    VERIFY_ARGS+=(--network "$NETWORK")
+fi
+if [[ -n "$NETWORK_PASSPHRASE" ]]; then
+    VERIFY_ARGS+=(--network-passphrase "$NETWORK_PASSPHRASE")
+fi
 
 VERIFY_OUTPUT=""
 VERIFY_EXIT=0
@@ -321,8 +342,10 @@ title "Network / ledger sanity"
 ACTUAL_NETWORK=$(echo "$VERIFY_OUTPUT" | jq -r '.network // "null"')
 LEDGER=$(echo "$VERIFY_OUTPUT"         | jq -r '.ledger // "null"')
 
-if [[ "$ACTUAL_NETWORK" != "null" && "$ACTUAL_NETWORK" != "$NETWORK" && -z "$RPC_URL_FLAG" ]]; then
+if [[ -z "$RPC_URL" && "$ACTUAL_NETWORK" != "null" && "$ACTUAL_NETWORK" != "$NETWORK" ]]; then
     fail "Network in response ('$ACTUAL_NETWORK') does not match --network ('$NETWORK')"
+elif [[ -n "$RPC_URL" ]]; then
+    pass "Custom endpoint: $RPC_URL  ledger: $LEDGER"
 else
     pass "Network: $NETWORK  ledger: $LEDGER"
 fi
@@ -335,7 +358,11 @@ echo
 echo "═══════════════════════════════════════════"
 echo "  Preflight summary"
 echo "  Guard:   $GUARD"
-echo "  Network: $NETWORK"
+if [[ -n "$RPC_URL" ]]; then
+    echo "  Network: custom endpoint ($RPC_URL)"
+else
+    echo "  Network: $NETWORK"
+fi
 echo "  Checks passed: $checks_passed"
 echo "  Checks failed: $checks_failed"
 echo "═══════════════════════════════════════════"

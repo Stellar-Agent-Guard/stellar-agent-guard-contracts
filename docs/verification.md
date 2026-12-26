@@ -334,6 +334,12 @@ release artifact. To check determinism mid-change anyway, run it with
 `--allow-dirty`; the run is then reported as `tree=dirty` with
 `tied_to_commit=false`, and its hash must not be recorded as provenance.
 
+By default the script creates a unique `target/repro-check.XXXXXX` directory
+and removes it on exit. `REPRO_WORK_DIR` may override that directory only with
+a path strictly inside this repository's `target/` directory. Paths containing
+`..`, `target/` itself, and paths with a symlinked component are rejected with
+exit code `2` before any cleanup runs; paths with spaces are supported.
+
 The last line of every run is machine-readable:
 
 ```
