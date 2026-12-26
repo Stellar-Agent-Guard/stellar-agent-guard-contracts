@@ -450,30 +450,46 @@ impl Rpc {
         })
     }
 
+    fn try_latest_ledger(&self) -> Result<u32, RpcError> {
+        let res = self.post("getLatestLedger", serde_json::json!({}))?;
+        parse_latest_ledger(&res)
+    }
+
     fn latest_ledger(&self) -> u32 {
-        let res = rpc_or_exit(self.post("getLatestLedger", serde_json::json!({})));
-        res["sequence"].as_u64().expect("latest ledger sequence") as u32
+        rpc_or_exit(self.try_latest_ledger())
+    }
+
+    fn try_account_seq(&self, account: &str) -> Result<i64, RpcError> {
+        // Stellar RPC (soroban-rpc 22+) dropped getAccount in favor of
+        // getLedgerEntries.
+        let acc: ScAddress = account.parse().map_err(|err| RpcError {
+            method: "getLedgerEntries".to_string(),
+            kind: RpcFailureKind::InvalidResponse,
+            http_status: None,
+            json_rpc_code: None,
+            message: format!("invalid account address '{account}': {err}"),
+        })?;
+        let key = match acc {
+            ScAddress::Account(a) => LedgerKey::Account(LedgerKeyAccount { account_id: a }),
+            other => {
+                return Err(RpcError {
+                    method: "getLedgerEntries".to_string(),
+                    kind: RpcFailureKind::InvalidResponse,
+                    http_status: None,
+                    json_rpc_code: None,
+                    message: format!("expected account address for '{account}', got {other:?}"),
+                });
+            }
+        };
+        let res = self.post(
+            "getLedgerEntries",
+            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
+        )?;
+        parse_account_seq(&res, account)
     }
 
     fn account_seq(&self, account: &str) -> i64 {
-        // Stellar RPC (soroban-rpc 22+) dropped getAccount in favor of
-        // getLedgerEntries.
-        let acc: ScAddress = account.parse().expect("account address");
-        let key = match acc {
-            ScAddress::Account(a) => LedgerKey::Account(LedgerKeyAccount { account_id: a }),
-            other => panic!("expected account address, got {other:?}"),
-        };
-        let res = rpc_or_exit(self.post(
-            "getLedgerEntries",
-            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
-        ));
-        let entry = res["entries"][0]["xdr"].as_str().expect("ledger entry xdr");
-        // getLedgerEntries returns the LedgerEntryData XDR per entry.
-        let le: LedgerEntryData = xdr(entry);
-        match le {
-            LedgerEntryData::Account(AccountEntry { seq_num, .. }) => seq_num.0,
-            other => panic!("unexpected ledger entry: {other:?}"),
-        }
+        rpc_or_exit(self.try_account_seq(account))
     }
 
     fn simulate(&self, envelope: &str) -> serde_json::Value {
@@ -590,6 +606,87 @@ fn resolve_inclusion_fee<R: PreflightRpc>(
                 "fallback constant (fee statistics unavailable)",
             )
         }
+    }
+}
+
+fn invalid_rpc_response(method: &str, message: impl Into<String>) -> RpcError {
+    RpcError {
+        method: method.to_string(),
+        kind: RpcFailureKind::InvalidResponse,
+        http_status: None,
+        json_rpc_code: None,
+        message: message.into(),
+    }
+}
+
+fn parse_latest_ledger(res: &serde_json::Value) -> Result<u32, RpcError> {
+    let seq_val = res
+        .get("sequence")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| invalid_rpc_response("getLatestLedger", "response is missing 'sequence'"))?;
+    let seq = seq_val.as_u64().ok_or_else(|| {
+        invalid_rpc_response(
+            "getLatestLedger",
+            format!("'sequence' must be a non-negative integer, got {seq_val}"),
+        )
+    })?;
+    u32::try_from(seq).map_err(|_| {
+        invalid_rpc_response(
+            "getLatestLedger",
+            format!("'sequence' value {seq} exceeds u32::MAX ({})", u32::MAX),
+        )
+    })
+}
+
+fn parse_account_seq(res: &serde_json::Value, account: &str) -> Result<i64, RpcError> {
+    let entries = res
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            invalid_rpc_response(
+                "getLedgerEntries",
+                format!("response is missing 'entries' array for account {account}"),
+            )
+        })?;
+    let first = entries.first().ok_or_else(|| {
+        invalid_rpc_response(
+            "getLedgerEntries",
+            format!("missing account entry for {account} (entries array is empty)"),
+        )
+    })?;
+    let entry_xdr = first
+        .get("xdr")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            invalid_rpc_response(
+                "getLedgerEntries",
+                format!("account entry for {account} is missing string 'xdr' field"),
+            )
+        })?;
+    // getLedgerEntries returns the LedgerEntryData XDR per entry.
+    let le = LedgerEntryData::from_xdr_base64(entry_xdr, Limits::none()).map_err(|err| {
+        invalid_rpc_response(
+            "getLedgerEntries",
+            format!("malformed LedgerEntryData XDR for account {account}: {err}"),
+        )
+    })?;
+    match le {
+        LedgerEntryData::Account(AccountEntry { seq_num, .. }) => {
+            if seq_num.0 < 0 {
+                return Err(invalid_rpc_response(
+                    "getLedgerEntries",
+                    format!(
+                        "account sequence number {} for {account} is out of range",
+                        seq_num.0
+                    ),
+                ));
+            }
+            Ok(seq_num.0)
+        }
+        other => Err(invalid_rpc_response(
+            "getLedgerEntries",
+            format!("unexpected ledger entry for account {account}: {other:?}"),
+        )),
     }
 }
 
@@ -1915,19 +2012,51 @@ fn registry_path() -> PathBuf {
     path
 }
 
-fn load_registry() -> Registry {
-    let path = registry_path();
+fn load_registry_at(path: &std::path::Path) -> Result<Registry, String> {
     if !path.exists() {
-        return Registry::default();
+        return Ok(Registry::default());
     }
-    let content = fs::read_to_string(&path).unwrap_or_default();
-    serde_json::from_str(&content).unwrap_or_default()
+    let content = fs::read_to_string(path)
+        .map_err(|err| format!("failed to read guard registry '{}': {err}", path.display()))?;
+    if content.trim().is_empty() {
+        return Ok(Registry::default());
+    }
+    let reg: Registry = serde_json::from_str(&content)
+        .map_err(|err| format!("invalid guard registry JSON in '{}': {err}", path.display()))?;
+    if reg.guards.iter().any(|entry| entry.alias.trim().is_empty()) {
+        return Err(format!(
+            "invalid guard registry in '{}': entry has an empty alias",
+            path.display()
+        ));
+    }
+    for entry in &reg.guards {
+        strkey::validate_key("registry guard address", KeyKind::Contract, &entry.address)?;
+        strkey::validate_key("registry admin address", KeyKind::Account, &entry.admin)?;
+    }
+    Ok(reg)
+}
+
+fn save_registry_at(path: &std::path::Path, reg: &Registry) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed to create guard registry directory '{}': {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let json = serde_json::to_string_pretty(reg)
+        .map_err(|err| format!("failed to serialize guard registry: {err}"))?;
+    fs::write(path, json)
+        .map_err(|err| format!("failed to write guard registry '{}': {err}", path.display()))
+}
+
+fn load_registry() -> Registry {
+    load_registry_at(&registry_path()).unwrap_or_default()
 }
 
 fn save_registry(reg: &Registry) {
-    let path = registry_path();
-    let json = serde_json::to_string_pretty(reg).expect("serialize registry");
-    fs::write(&path, json).expect("write registry");
+    save_registry_at(&registry_path(), reg).expect("write registry");
 }
 
 fn now_ts() -> u64 {
@@ -1972,6 +2101,10 @@ fn verify_guard(rpc: &Rpc, guard_addr: &str, _passphrase: &str) -> Result<(), St
 }
 
 fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
+    cmd_guards_add_at(cli, &registry_path())
+}
+
+fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), String> {
     let alias = cli.positional_expected(
         "alias",
         "an alias string (see `agent-tx guards add --help`)",
@@ -2047,10 +2180,9 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
             .or(positionals.get(1).map(String::as_str)),
     )?;
 
-    let rpc = Rpc::new(endpoint.rpc_url, rpc_timeout.unwrap_or(DEFAULT_RPC_TIMEOUT));
-    verify_guard(&rpc, &address, &endpoint.passphrase)?;
-
-    let mut reg = load_registry();
+    // Load and validate the local registry and reject duplicate aliases or
+    // addresses before contacting the RPC endpoint (issue #706).
+    let mut reg = load_registry_at(reg_path)?;
     if reg.guards.iter().any(|g| g.alias == alias) {
         return Err(format!("alias '{alias}' already exists"));
     }
@@ -2059,6 +2191,12 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
             "address '{address}' already registered under another alias"
         ));
     }
+
+    // Verify the contract on-chain before writing so invalid contracts are
+    // never stored in the local registry.
+    let rpc = Rpc::new(endpoint.rpc_url, rpc_timeout.unwrap_or(DEFAULT_RPC_TIMEOUT));
+    verify_guard(&rpc, &address, &endpoint.passphrase)?;
+
     reg.guards.push(GuardEntry {
         alias: alias.clone(),
         address,
@@ -2068,7 +2206,7 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
     if reg.default.is_none() {
         reg.default = Some(alias.clone());
     }
-    save_registry(&reg);
+    save_registry_at(reg_path, &reg)?;
     println!(
         "Added guard '{alias}' (default: {})",
         reg.default.as_deref().unwrap_or("none")
@@ -4561,6 +4699,270 @@ mod tests {
         let json = json_report(&report);
         assert_eq!(json["outcome"], "failed");
         assert_eq!(json["reason"], err);
+    }
+
+    // ── Error classification for RPC ledger/account reads (issue #704) ───
+
+    fn start_json_stub(result: serde_json::Value) -> String {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let url = format!("http://{}", listener.local_addr().expect("local addr"));
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).expect("read header") == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if trimmed.to_ascii_lowercase().starts_with("content-length:") {
+                        content_length = trimmed[15..].trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body);
+                let payload =
+                    serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \
+                     {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        url
+    }
+
+    fn account_entry_xdr(seq: i64) -> String {
+        b64_encode_xdr(&LedgerEntryData::Account(AccountEntry {
+            account_id: AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([0u8; 32]))),
+            balance: 0,
+            seq_num: SequenceNumber(seq),
+            num_sub_entries: 0,
+            inflation_dest: None,
+            flags: 0,
+            home_domain: String32(StringM::default()),
+            thresholds: Thresholds([1, 0, 0, 0]),
+            signers: VecM::default(),
+            ext: AccountEntryExt::V0,
+        }))
+    }
+
+    #[test]
+    fn latest_ledger_rejects_missing_malformed_and_overflowing_sequences() {
+        let missing_url = start_json_stub(serde_json::json!({}));
+        let err = Rpc::new(missing_url, DEFAULT_RPC_TIMEOUT)
+            .try_latest_ledger()
+            .expect_err("missing sequence must return an error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("sequence"), "{err}");
+
+        let wrong_type_url = start_json_stub(serde_json::json!({ "sequence": "42" }));
+        let err = Rpc::new(wrong_type_url, DEFAULT_RPC_TIMEOUT)
+            .try_latest_ledger()
+            .expect_err("string sequence must return an error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("sequence"), "{err}");
+
+        let negative_url = start_json_stub(serde_json::json!({ "sequence": -1 }));
+        let err = Rpc::new(negative_url, DEFAULT_RPC_TIMEOUT)
+            .try_latest_ledger()
+            .expect_err("negative sequence must return an error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+
+        let overflow_seq = u64::from(u32::MAX) + 1;
+        let overflow_url = start_json_stub(serde_json::json!({ "sequence": overflow_seq }));
+        let err = Rpc::new(overflow_url, DEFAULT_RPC_TIMEOUT)
+            .try_latest_ledger()
+            .expect_err("sequence above u32::MAX must not truncate");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("u32::MAX"), "{err}");
+
+        let max_valid_url = start_json_stub(serde_json::json!({ "sequence": u32::MAX }));
+        assert_eq!(
+            Rpc::new(max_valid_url, DEFAULT_RPC_TIMEOUT)
+                .try_latest_ledger()
+                .expect("u32::MAX sequence is valid"),
+            u32::MAX
+        );
+    }
+
+    #[test]
+    fn account_seq_rejects_missing_entry_bad_xdr_and_wrong_entry_type() {
+        let missing_entries_url = start_json_stub(serde_json::json!({}));
+        let err = Rpc::new(missing_entries_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("missing entries array must error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("entries"), "{err}");
+
+        let empty_entries_url = start_json_stub(serde_json::json!({ "entries": [] }));
+        let err = Rpc::new(empty_entries_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("empty entries must report missing account");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("missing account entry"), "{err}");
+
+        let missing_xdr_url = start_json_stub(serde_json::json!({ "entries": [{}] }));
+        let err = Rpc::new(missing_xdr_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("entry without xdr must error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("xdr"), "{err}");
+
+        let bad_xdr_url = start_json_stub(serde_json::json!({
+            "entries": [{ "xdr": "!!!not-valid-xdr!!!" }]
+        }));
+        let err = Rpc::new(bad_xdr_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("malformed XDR must error cleanly");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("malformed"), "{err}");
+
+        let guard: ScAddress = VALID_GUARD.parse().unwrap();
+        let non_account_xdr = b64_encode_xdr(&LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: guard,
+            key: ScVal::Void,
+            durability: ContractDataDurability::Persistent,
+            val: ScVal::Void,
+        }));
+        let wrong_type_url = start_json_stub(serde_json::json!({
+            "entries": [{ "xdr": non_account_xdr }]
+        }));
+        let err = Rpc::new(wrong_type_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("non-Account entry must error cleanly");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("unexpected ledger entry"), "{err}");
+
+        let negative_seq_url = start_json_stub(serde_json::json!({
+            "entries": [{ "xdr": account_entry_xdr(-1) }]
+        }));
+        let err = Rpc::new(negative_seq_url, DEFAULT_RPC_TIMEOUT)
+            .try_account_seq(VALID_RECIPIENT)
+            .expect_err("negative account sequence must error");
+        assert_eq!(err.kind, RpcFailureKind::InvalidResponse);
+        assert!(err.to_string().contains("out of range"), "{err}");
+
+        let valid_url = start_json_stub(serde_json::json!({
+            "entries": [{ "xdr": account_entry_xdr(99) }]
+        }));
+        assert_eq!(
+            Rpc::new(valid_url, DEFAULT_RPC_TIMEOUT)
+                .try_account_seq(VALID_RECIPIENT)
+                .expect("valid account entry"),
+            99
+        );
+    }
+
+    // ── Local registry checks before RPC verification (issue #706) ────────
+
+    fn temp_registry_path(name: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "agent_tx_reg_{name}_{}_{nanos}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn guards_add_checks_duplicates_and_registry_validity_before_rpc() {
+        let reg_path = temp_registry_path("dup");
+        let existing = Registry {
+            guards: vec![GuardEntry {
+                alias: "prod".into(),
+                address: VALID_GUARD.into(),
+                admin: VALID_RECIPIENT.into(),
+                added_at: 1_700_000_000,
+            }],
+            default: Some("prod".into()),
+        };
+        save_registry_at(&reg_path, &existing).expect("seed registry");
+
+        let mock = MockRpc::start();
+        let pp = "Local Test Network";
+
+        // Duplicate alias (even with a distinct valid contract address) must
+        // fail locally without touching the stub RPC.
+        let dup_alias_args = argv(&["prod", VALID_TOKEN, VALID_RECIPIENT, &mock.url, pp]);
+        let mut cli = Cli::new("guards", &dup_alias_args);
+        let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate alias must fail");
+        assert!(err.contains("already exists"), "{err}");
+
+        // Duplicate address under a fresh alias must also fail locally without
+        // touching the stub RPC.
+        let dup_addr_args = argv(&["staging", VALID_GUARD, VALID_RECIPIENT, &mock.url, pp]);
+        let mut cli = Cli::new("guards", &dup_addr_args);
+        let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("duplicate address must fail");
+        assert!(err.contains("already registered"), "{err}");
+        assert!(
+            mock.methods().is_empty(),
+            "duplicate checks must happen before any RPC call: {:?}",
+            mock.methods()
+        );
+
+        // Corrupt registry JSON must also fail before any RPC call.
+        std::fs::write(&reg_path, "{ not valid json").expect("write corrupt registry");
+        let fresh_args = argv(&["new", VALID_TOKEN, VALID_RECIPIENT, &mock.url, pp]);
+        let mut cli = Cli::new("guards", &fresh_args);
+        let err = cmd_guards_add_at(&mut cli, &reg_path).expect_err("corrupt registry must fail");
+        assert!(err.contains("invalid guard registry JSON"), "{err}");
+        assert!(
+            mock.methods().is_empty(),
+            "corrupt registry must fail before contacting RPC: {:?}",
+            mock.methods()
+        );
+
+        let _ = std::fs::remove_file(&reg_path);
+    }
+
+    #[test]
+    fn guards_add_verifies_onchain_before_writing_and_persists_valid_guards() {
+        let reg_path = temp_registry_path("verify");
+        let pp = "Local Test Network";
+
+        // Invalid contract (simulation error) must not write anything to disk.
+        let fail_url = start_json_stub(serde_json::json!({
+            "error": { "code": "simulation", "message": "contract missing" }
+        }));
+        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &fail_url, pp]);
+        let mut cli = Cli::new("guards", &args);
+        let err =
+            cmd_guards_add_at(&mut cli, &reg_path).expect_err("failed verification must error");
+        assert!(err.contains("guard verification failed"), "{err}");
+        assert!(
+            !reg_path.exists(),
+            "failed on-chain verification must not create or write the registry"
+        );
+
+        // Successful simulation verifies first and then persists the entry.
+        let ok_url = start_json_stub(serde_json::json!({ "minResourceFee": "100" }));
+        let args = argv(&["prod", VALID_GUARD, VALID_RECIPIENT, &ok_url, pp]);
+        let mut cli = Cli::new("guards", &args);
+        cmd_guards_add_at(&mut cli, &reg_path).expect("valid guard should be stored");
+
+        let saved = load_registry_at(&reg_path).expect("load saved registry");
+        assert_eq!(saved.guards.len(), 1);
+        assert_eq!(saved.guards[0].alias, "prod");
+        assert_eq!(saved.guards[0].address, VALID_GUARD);
+        assert_eq!(saved.default.as_deref(), Some("prod"));
+
+        let _ = std::fs::remove_file(&reg_path);
     }
 }
 
