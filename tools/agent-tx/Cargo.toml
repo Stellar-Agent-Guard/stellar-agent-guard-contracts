@@ -12,20 +12,20 @@ description = "Preflight, sign, and submit Soroban txs for the stellar-agent-gua
 # re-simulate (real __check_auth enforcement) -> optionally submit. See README.md.
 
 [dependencies]
-stellar-xdr = { version = "27", features = ["base64", "std"] }
+stellar-xdr = { version = "30", features = ["base64", "std"] }
 ed25519-dalek = "2"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "2"
 hex = "0.4"
-dirs = "5"
+dirs = "7"
 # OS randomness for the low half of the guard auth nonce (see `fresh_auth_nonce`).
 getrandom = "0.2"
 
 # Issue #399: agent-tx is CI-gated (fmt/clippy/test/build) like the root crate.
-# `all = "deny"` matches the root lint posture; `pedantic` is not enabled here
-# yet because this CLI has pre-existing pedantic debt (unlike the contract's
-# enforcement path). Promote to `pedantic = "deny"` in a dedicated cleanup.
+# Issue #698: this tool signs and submits fund-moving authorizations, so it
+# keeps the same lint posture as the contract: `all` and `pedantic` are denied.
 [lints.clippy]
 all = "deny"
+pedantic = "deny"

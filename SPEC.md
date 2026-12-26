@@ -1756,7 +1756,7 @@ pub enum CheckResult { Allowed, Blocked(Symbol) }
 // above (e.g. `heartbeat_expired`, `window_cap_exceeded`) — the same string
 // used as the `reason` topic of `auth_checked`. Consumers can therefore treat
 // that table as the exhaustive block-reason vocabulary; an unrecognized symbol
-// is still a denial and must be handled fail-closed (§9.1).
+// is still a denial and must be handled fail-closed (§9.4).
 
 #[contracttype]
 pub struct CheckDetail {
@@ -2247,7 +2247,7 @@ Telemetry consumers and SDK error decoders must distinguish **policy deployment/
 
 On-ledger, Soroban rolls back state and discards events from any failed transaction; during RPC simulation (`simulateTransaction`), pre-classification and malformed-call rejections inside `__check_auth` surface their diagnostic `event_auth_checked` events, whereas policy-config validation failures and cryptographic/host traps emit zero `auth_checked` events.
 
-### 9.1 Reason-symbol vocabulary — compatibility policy (issue #342)
+### 9.4 Reason-symbol vocabulary — compatibility policy (issue #342)
 
 Reason symbols are the contract's most depended-upon **string** surface: they are published as the
 `reason` topic of every `auth_checked` event, as the payload of `CheckResult::Blocked`, and in the
@@ -2598,14 +2598,12 @@ Scenarios 1–5 were executed against a real testnet deployment; evidence
 
 Scenarios 6–8 are defined below to the same evidentiary standard (reproduction
 steps, contract ID, tx hash or diagnostic output, event topics) and are
-**pending live execution** (tracked by issue #49; the executing PR records the
-hashes in `tests/fixtures/README.md` + `index.json` and closes #49). Scenario 6
-is the scope of issue #5 (agent-key rotation proof) — #5 is absorbed here, not
-duplicated: the executing PR closes both. Until the hashes land, the fixture
+**pending live execution**. The executing PR records the hashes in
+`tests/fixtures/README.md` + `index.json`. Until the hashes land, the fixture
 index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
 `tests/fixtures_index.rs`); the executing PR bumps both to cover 6–8.
 
-6. **Agent-key rotation + old-key rejection** (absorbs issue #5) — admin
+6. **Agent-key rotation + old-key rejection** — admin
    `rotate_agent_key(new_pubkey)` succeeds on-chain (`agent_rotated` event with
    the old/new fingerprints); a transfer signed with the **old** key is
    rejected (host signature-trap error in the enforced simulation — no
@@ -2632,7 +2630,7 @@ index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
      `function_not_allowed`, no hash).
    - **7c deny (unknown contract):** agent-signed call to a contract in
      neither `assets` nor `protocols` is blocked pre-broadcast
-     (`auth_checked`/`blocked`/`protocol_not_allowed`, no hash). No deployment
+     (`auth_checked`/`blocked`/`unknown_contract`, no hash). No deployment
      needed for 7c — any address not in the policy exercises the path.
 8. **Pause gate** — admin installs `paused: true` (hash recorded); an
    agent-signed transfer is blocked pre-broadcast (`auth_checked`/`blocked`/

@@ -18,6 +18,11 @@
 # Usage:
 #   ./scripts/check-fixture-vocab.sh [--root DIR]
 #
+# Python dependency:
+#   Requires Python 3. Select the interpreter with PYTHON or PYTHON3; when
+#   neither is set the script falls back to python3, then python. A missing or
+#   non-Python-3 interpreter exits 2 with a setup error.
+#
 # Exit codes: 0 = every reference is valid, 1 = invalid reference or metadata,
 # 2 = usage/setup error.
 
@@ -25,6 +30,31 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+resolve_python() {
+    local candidate
+    if [[ -n "${PYTHON:-}" ]]; then
+        candidate="$PYTHON"
+    elif [[ -n "${PYTHON3:-}" ]]; then
+        candidate="$PYTHON3"
+    elif command -v python3 >/dev/null 2>&1; then
+        candidate="python3"
+    elif command -v python >/dev/null 2>&1; then
+        candidate="python"
+    else
+        echo "ERROR: Python 3 is required to run this check. Install python3, or set PYTHON/PYTHON3 to a Python 3 interpreter." >&2
+        return 2
+    fi
+    if ! command -v "$candidate" >/dev/null 2>&1; then
+        echo "ERROR: configured Python interpreter '$candidate' was not found. Install Python 3, or set PYTHON/PYTHON3 to a valid Python 3 command." >&2
+        return 2
+    fi
+    if ! "$candidate" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+        echo "ERROR: '$candidate' is not Python 3. Set PYTHON or PYTHON3 to a Python 3 interpreter." >&2
+        return 2
+    fi
+    printf '%s\n' "$candidate"
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -34,7 +64,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -h|--help)
-            sed -n '2,22p' "$0"
+            sed -n '2,27p' "$0"
             exit 0
             ;;
         *)
@@ -45,7 +75,8 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-python3 - "$ROOT" <<'PY'
+PYTHON_BIN="$(resolve_python)" || exit $?
+"$PYTHON_BIN" - "$ROOT" <<'PY'
 import json
 import re
 import sys

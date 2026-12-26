@@ -170,6 +170,7 @@ cargo test                                      # full suite, isolated (no netwo
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 #   summed across every test binary: 360 passed; 0 failed
+#   summed across every test binary: 353 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -1224,6 +1225,8 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 360 tests (unit + integration) cover the policy decision engine — including the regression
 <!-- test-count: 351 -->
 351 tests (unit + integration) cover the policy decision engine — including the regression
+<!-- test-count: 353 -->
+353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
@@ -1234,6 +1237,7 @@ is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` 
 fails if the number above drifts from reality, so adding tests means updating the
 quick-start comment and this paragraph in the same PR.
 `cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — the `test-count` marker above is the explicit
 claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
 and it fails if the marker drifts from the summed `passed` counts, so adding
