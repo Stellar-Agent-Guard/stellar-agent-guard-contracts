@@ -603,6 +603,112 @@ fn a_live_policy_block_reports_its_reason_and_satisfies_expect_blocked() {
 }
 
 #[test]
+fn expect_reason_accepts_a_matching_guard_reason_and_rejects_a_mismatch() {
+    // BLOCKED_LIVE is a verified guard block with reason `heartbeat_expired`.
+    for (command, expected_code) in [("preflight", 0), ("transfer", 0)] {
+        let (url, requests) = signing_rpc(result_fixture(BLOCKED_LIVE));
+        let mut args: Vec<&str> = if command == "preflight" {
+            vec![
+                "preflight",
+                "--asset",
+                VALID_TOKEN,
+                "--to",
+                VALID_RECIPIENT,
+                "--amount",
+                "10",
+            ]
+        } else {
+            TRANSFER.to_vec()
+        };
+        args.extend([
+            "--json",
+            "--expect-blocked",
+            "--expect-reason",
+            "heartbeat_expired",
+        ]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+        assert_eq!(code, Some(expected_code), "{command}: {stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("one JSON object");
+        assert_eq!(value["outcome"], "blocked", "{value}");
+        assert_eq!(value["reason"], "heartbeat_expired", "{value}");
+        assert!(!requests
+            .lock()
+            .expect("record lock")
+            .contains(&"sendTransaction".to_string()));
+    }
+
+    for command in ["preflight", "transfer"] {
+        let (url, _) = signing_rpc(result_fixture(BLOCKED_LIVE));
+        let mut args: Vec<&str> = if command == "preflight" {
+            vec![
+                "preflight",
+                "--asset",
+                VALID_TOKEN,
+                "--to",
+                VALID_RECIPIENT,
+                "--amount",
+                "10",
+            ]
+        } else {
+            TRANSFER.to_vec()
+        };
+        args.extend([
+            "--json",
+            "--expect-blocked",
+            "--expect-reason",
+            "per_tx_cap_exceeded",
+        ]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+        assert_eq!(code, Some(1), "{command}: {stderr}");
+        let value: Value = serde_json::from_str(&stdout).expect("one JSON object");
+        assert_eq!(value["outcome"], "blocked", "{value}");
+        assert_eq!(value["reason"], "heartbeat_expired", "{value}");
+        assert!(
+            stderr.contains("expected reason 'per_tx_cap_exceeded'"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("heartbeat_expired"), "{stderr}");
+    }
+}
+
+#[test]
+fn expect_reason_requires_expect_blocked_and_a_valid_symbol() {
+    // Unsupported combination: a reason assertion without --expect-blocked.
+    let (url, requests) = signing_rpc(result_fixture(BLOCKED_LIVE));
+    let mut args = TRANSFER.to_vec();
+    args.extend(["--expect-reason", "heartbeat_expired"]);
+    let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stdout.is_empty(),
+        "a usage error prints no report: {stdout}"
+    );
+    assert!(
+        stderr.contains("--expect-reason requires --expect-blocked"),
+        "{stderr}"
+    );
+    assert!(
+        requests.lock().expect("record lock").is_empty(),
+        "a usage error must not reach the network"
+    );
+
+    // Invalid symbol form is rejected before any RPC request.
+    for bad in ["Not-A-Symbol", "Paused", "two words"] {
+        let (url, requests) = signing_rpc(result_fixture(BLOCKED_LIVE));
+        let mut args = TRANSFER.to_vec();
+        args.extend(["--expect-blocked", "--expect-reason", bad]);
+        let (stdout, stderr, code) = run_cli(&url, &args, Some(VALID_SECRET));
+        assert_eq!(code, Some(1), "{bad}: {stderr}");
+        assert!(stdout.is_empty(), "{bad}: {stdout}");
+        assert!(
+            stderr.contains("invalid --expect-reason"),
+            "{bad}: {stderr}"
+        );
+        assert!(requests.lock().expect("record lock").is_empty(), "{bad}");
+    }
+}
+
+#[test]
 fn expect_blocked_rejects_everything_that_is_not_a_policy_block() {
     // An authentication failure that never reached the policy, a response whose
     // events are garbage, and a fee-level rejection.

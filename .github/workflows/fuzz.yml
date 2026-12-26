@@ -14,8 +14,10 @@ on:
 
 jobs:
   # Bounded smoke run for `check_auth_full_path`.
-  # Companion target `policy_config_deserialization` runs in `.github/workflows/ci.yml`
-  # and uploads crash reproducers to `fuzz/artifacts/policy_config_deserialization/`.
+  # On failure, crash reproducers are uploaded from `fuzz/artifacts/check_auth_full_path/`
+  # as the `check-auth-fuzz-artifacts` artifact, matching the triage instructions in
+  # `fuzz/README.md`. Companion target `policy_config_deserialization` runs in
+  # `.github/workflows/ci.yml` and uploads to `fuzz/artifacts/policy_config_deserialization/`.
   # See `fuzz/README.md` for the full corpus triage, minimization, and retention policy.
   check-auth-full-path:
     runs-on: ubuntu-latest
@@ -65,6 +67,17 @@ jobs:
 
       - name: Run bounded check-auth smoke test
         run: cargo +${{ steps.toolchain.outputs.name }} fuzz run check_auth_full_path --fuzz-dir fuzz -- -max_total_time=60
+
+      # Issue #767: keep crash reproducers when the smoke run fails so a finding
+      # can be reproduced and minimized locally instead of being lost with the
+      # runner. The artifact name and path match fuzz/README.md triage steps.
+      - name: Preserve check_auth_full_path crash reproducers
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-auth-fuzz-artifacts
+          path: fuzz/artifacts/check_auth_full_path/
+          if-no-files-found: ignore
 
   # Issue #607: time-based emergency paths get bounded malformed-input
   # pressure too. The target also asserts the account-gate precedence, so a

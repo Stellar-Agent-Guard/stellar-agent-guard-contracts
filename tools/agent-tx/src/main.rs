@@ -31,6 +31,12 @@
 //! blocked event with the reason symbol). Nothing else succeeds under it: an
 //! admitted call, a non-policy rejection and an on-chain failure all exit 1.
 //!
+//! `--expect-reason <symbol>` (only valid together with `--expect-blocked`)
+//! additionally requires the guard's reported denial reason to match that
+//! symbol exactly. A mismatch exits 1 and prints both the expected and the
+//! actual reason; omitting the flag preserves the plain `--expect-blocked`
+//! behaviour.
+//!
 //! Every subcommand also takes `--json`, which replaces the prose with a single
 //! machine-readable object per run (field names are documented in README.md)
 //! and moves the human-readable report to stderr. Without the flag nothing
@@ -146,6 +152,9 @@ enum RunOutcome {
     /// The pre-flight simulation was blocked by policy or rejected pre-broadcast.
     SimulationBlocked {
         policy_block: bool,
+        /// Whether the reported reason satisfies `--expect-reason` (always
+        /// true when the flag is absent).
+        reason_matches: bool,
         error_code: Option<String>,
         error_message: Option<String>,
         events: Option<Vec<serde_json::Value>>,
@@ -174,7 +183,11 @@ impl RunOutcome {
     /// was applied — is not the block the caller asked for (issue #688).
     fn exit_code(&self, expect_blocked: bool) -> i32 {
         let succeeded = match self {
-            Self::SimulationBlocked { policy_block, .. } => *policy_block && expect_blocked,
+            Self::SimulationBlocked {
+                policy_block,
+                reason_matches,
+                ..
+            } => *policy_block && *reason_matches && expect_blocked,
             Self::TransactionSuccess { .. } => !expect_blocked,
             Self::SimulationSuccessUnexpectedBlock
             | Self::SendError(_)
@@ -936,6 +949,25 @@ fn reason_symbol(token: &str) -> Option<String> {
     Some(token.to_string())
 }
 
+/// Validate a `--expect-reason` value: the same symbol alphabet the contract
+/// writes in its `auth_checked` event topic (lowercase letters, digits and
+/// underscores, non-empty).
+fn parse_expect_reason(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let valid = !bytes.is_empty()
+        && bytes.len() <= 32
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_');
+    if !valid {
+        return Err(format!(
+            "invalid --expect-reason '{raw}': expected a lowercase reason symbol of up to 32 characters using letters, digits and underscores (for example per_tx_cap_exceeded)"
+        ));
+    }
+    Ok(raw.to_string())
+}
+
 /// The base64 `DiagnosticEvent` XDR of one entry of a simulation's events: the
 /// bare string soroban-rpc returns, or the `{ "xdr": … }` wrapper.
 fn event_base64(event: &serde_json::Value) -> Option<&str> {
@@ -1283,6 +1315,7 @@ struct Args {
     guard: ScAddress,
     secret: Option<String>,
     expect_blocked: bool,
+    expect_reason: Option<String>,
     reporter: Reporter,
     inclusion_fee_override: Option<u32>,
 }
@@ -1340,6 +1373,15 @@ fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i
 
     if let Some(message) = error_message {
         let policy_block = is_guard_auth_checked_block(&sim, &args.guard);
+        let blocked_reason = sim_reason(&sim);
+        let expected_reason_mismatch = match args.expect_reason.as_deref() {
+            Some(expected)
+                if policy_block && args.expect_blocked && expected != blocked_reason.as_str() =>
+            {
+                Some((expected, blocked_reason))
+            }
+            _ => None,
+        };
         if policy_block {
             args.reporter
                 .line(format_args!("BLOCKED (pre-broadcast, guard auth_checked):"));
@@ -1358,8 +1400,16 @@ fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i
             print_events(&serde_json::Value::Array(events.clone()), &args.reporter);
         }
         args.reporter.line(format_args!("  broadcast: no"));
+        if let Some((expected, actual)) = expected_reason_mismatch.as_ref() {
+            args.reporter.line(format_args!(
+                "expected reason '{expected}', but the guard policy blocked with '{actual}'"
+            ));
+        }
         args.reporter.emit(&report);
         if policy_block && args.expect_blocked {
+            if expected_reason_mismatch.is_some() {
+                return Err(1);
+            }
             return Ok(());
         }
         return Err(if agent.is_some() { 1 } else { 2 });
@@ -1706,6 +1756,11 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
 
     if let Some(message) = simulation_error_message(&sim) {
         let policy_block = is_guard_auth_checked_block(&sim, guard);
+        let blocked_reason = sim_reason(&sim);
+        let reason_matches = match args.expect_reason.as_deref() {
+            Some(expected) => expected == blocked_reason.as_str(),
+            None => true,
+        };
         if policy_block {
             args.reporter
                 .line(format_args!("BLOCKED (pre-broadcast, guard auth_checked):"));
@@ -1721,12 +1776,19 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
             print_events(&serde_json::Value::Array(events.clone()), &args.reporter);
         }
         args.reporter.line(format_args!("  broadcast: no"));
+        if policy_block && args.expect_blocked && !reason_matches {
+            let expected = args.expect_reason.as_deref().unwrap_or_default();
+            args.reporter.line(format_args!(
+                "expected reason '{expected}', but the guard policy blocked with '{blocked_reason}'"
+            ));
+        }
         let report = args
             .reporter
             .complete(simulation_report(&sim), Some(latest));
         args.reporter.emit(&report);
         return RunOutcome::SimulationBlocked {
             policy_block,
+            reason_matches,
             error_code: sim["error"]["code"].as_str().map(str::to_string),
             error_message: Some(message),
             events,
@@ -2788,6 +2850,7 @@ mod tests {
                 .unwrap(),
             secret: None,
             expect_blocked: false,
+            expect_reason: None,
             reporter: Reporter {
                 json: false,
                 network: Some(Network::Testnet),
@@ -2823,6 +2886,7 @@ mod tests {
                 .unwrap(),
             secret: Some("SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4".to_string()),
             expect_blocked: false,
+            expect_reason: None,
             reporter: Reporter {
                 json: false,
                 network: Some(Network::Testnet),
@@ -2961,6 +3025,7 @@ mod tests {
             guard: VALID_GUARD.parse().unwrap(),
             secret: Some(VALID_SECRET.to_string()),
             expect_blocked: false,
+            expect_reason: None,
             reporter: Reporter {
                 json: false,
                 network: Some(Network::Testnet),
@@ -3053,6 +3118,7 @@ mod tests {
             guard,
             secret: Some(VALID_SECRET.to_string()),
             expect_blocked: true,
+            expect_reason: None,
             reporter: Reporter {
                 json: false,
                 network: Some(Network::Testnet),
@@ -3072,6 +3138,97 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(preflight(&Call::Heartbeat, &args, &rejection), Err(1));
+    }
+
+    #[test]
+    fn expect_reason_must_match_the_reported_guard_reason() {
+        let guard: ScAddress = VALID_GUARD.parse().unwrap();
+        let mut args = Args {
+            rpc: Rpc::new(String::new(), DEFAULT_RPC_TIMEOUT),
+            passphrase: Network::Testnet.passphrase().to_string(),
+            passphrase_source: "default testnet preset",
+            guard: guard.clone(),
+            secret: Some(VALID_SECRET.to_string()),
+            expect_blocked: true,
+            expect_reason: Some("per_tx_cap_exceeded".to_string()),
+            reporter: Reporter {
+                json: false,
+                network: Some(Network::Testnet),
+            },
+            inclusion_fee_override: None,
+        };
+        let block = MockPreflightRpc {
+            sequence: std::cell::Cell::new(7),
+            response: serde_json::json!({
+                "error": "HostError: auth_checked: per_tx_cap_exceeded",
+                "events": [{ "xdr": guard_block_event_xdr(&guard) }]
+            }),
+            ..Default::default()
+        };
+        assert_eq!(preflight(&Call::Heartbeat, &args, &block), Ok(()));
+
+        args.expect_reason = Some("window_cap_exceeded".to_string());
+        assert_eq!(preflight(&Call::Heartbeat, &args, &block), Err(1));
+    }
+
+    #[test]
+    fn expect_reason_flag_validation_and_combinations() {
+        let valid = argv(&[
+            "--guard",
+            VALID_GUARD,
+            "--asset",
+            VALID_TOKEN,
+            "--to",
+            VALID_RECIPIENT,
+            "--amount",
+            "10",
+            "--expect-blocked",
+            "--expect-reason",
+            "per_tx_cap_exceeded",
+        ]);
+        let request = parse_request("preflight", &valid).expect("matching combination parses");
+        assert_eq!(
+            request.expect_reason.as_deref(),
+            Some("per_tx_cap_exceeded")
+        );
+
+        let without_blocked = argv(&[
+            "--guard",
+            VALID_GUARD,
+            "--asset",
+            VALID_TOKEN,
+            "--to",
+            VALID_RECIPIENT,
+            "--amount",
+            "10",
+            "--expect-reason",
+            "per_tx_cap_exceeded",
+        ]);
+        let err = parse_request("preflight", &without_blocked)
+            .expect_err("--expect-reason requires --expect-blocked");
+        assert!(err.contains("requires --expect-blocked"), "{err}");
+
+        for bad in ["PerTxCap", "per-tx-cap", "", "per tx cap"] {
+            let args = argv(&[
+                "--guard",
+                VALID_GUARD,
+                "--asset",
+                VALID_TOKEN,
+                "--to",
+                VALID_RECIPIENT,
+                "--amount",
+                "10",
+                "--expect-blocked",
+                "--expect-reason",
+                bad,
+            ]);
+            let err = parse_request("preflight", &args).expect_err("invalid symbol");
+            assert!(err.contains("invalid --expect-reason"), "{err}");
+        }
+
+        let heartbeat = argv(&["--guard", VALID_GUARD, "--expect-reason", "paused"]);
+        let err = parse_request("heartbeat", &heartbeat).expect_err("not valid for heartbeat");
+        assert!(err.contains("not valid for `heartbeat`"), "{err}");
     }
 
     // ── Input validation and network presets (issues #52, #54) ───────────
@@ -4579,6 +4736,7 @@ mod tests {
     fn expect_blocked_exits_zero_only_for_a_guard_policy_block() {
         let blocked = |policy_block| RunOutcome::SimulationBlocked {
             policy_block,
+            reason_matches: true,
             error_code: None,
             error_message: None,
             events: None,
@@ -5008,6 +5166,7 @@ fn valid_flags_for_subcommand(cmd: &str) -> &'static [&'static str] {
             "--network-passphrase",
             "--inclusion-fee",
             "--expect-blocked",
+            "--expect-reason",
             "--json",
             "-h",
             "--help",
@@ -5027,6 +5186,7 @@ fn valid_flags_for_subcommand(cmd: &str) -> &'static [&'static str] {
             "--network-passphrase",
             "--inclusion-fee",
             "--expect-blocked",
+            "--expect-reason",
             "--json",
             "-h",
             "--help",
@@ -5047,6 +5207,7 @@ fn valid_flags_for_subcommand(cmd: &str) -> &'static [&'static str] {
             "--network-passphrase",
             "--inclusion-fee",
             "--expect-blocked",
+            "--expect-reason",
             "--json",
             "-h",
             "--help",
@@ -5102,6 +5263,7 @@ const TRANSFER_ONLY_FLAGS: &[&str] = &[
     "--from",
     "--amount",
     "--expect-blocked",
+    "--expect-reason",
 ];
 
 impl<'a> Cli<'a> {
@@ -5187,6 +5349,7 @@ struct Request {
     endpoint: Endpoint,
     rpc_timeout: Duration,
     expect_blocked: bool,
+    expect_reason: Option<String>,
     json: bool,
     inclusion_fee_override: Option<u32>,
 }
@@ -5219,6 +5382,7 @@ impl Request {
             guard: self.guard.clone(),
             secret: self.secret.clone(),
             expect_blocked: self.expect_blocked,
+            expect_reason: self.expect_reason.clone(),
             reporter: self.reporter(),
             inclusion_fee_override: self.inclusion_fee_override,
         }
@@ -5248,6 +5412,7 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
     let mut passphrase = None;
     let mut rpc_timeout = DEFAULT_RPC_TIMEOUT;
     let mut expect_blocked = false;
+    let mut expect_reason = None;
     let mut json = false;
     let mut inclusion_fee_override = None;
 
@@ -5337,9 +5502,21 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
                 )?
             }
             "--expect-blocked" => expect_blocked = true,
+            "--expect-reason" => {
+                let raw = cli
+                    .value_expected("--expect-reason", "reason symbol e.g. per_tx_cap_exceeded")?;
+                expect_reason = Some(parse_expect_reason(&raw)?);
+            }
             "--json" => json = true,
             other => return Err(cli.unknown(other)),
         }
+    }
+
+    if expect_reason.is_some() && !expect_blocked {
+        return Err(
+            "--expect-reason requires --expect-blocked: use them together to assert an exact denial reason"
+                .to_string(),
+        );
     }
 
     let endpoint = network::resolve_endpoint(
@@ -5444,6 +5621,7 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
         endpoint,
         rpc_timeout,
         expect_blocked,
+        expect_reason,
         json,
         inclusion_fee_override,
     })
@@ -5532,6 +5710,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
              \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call, 1 if admitted or otherwise rejected\n\
+             \x20 --expect-reason <symbol>    With --expect-blocked: require the reported denial reason to match exactly\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "transfer" => {
@@ -5557,6 +5736,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
              \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call before broadcast\n\
+             \x20 --expect-reason <symbol>    With --expect-blocked: require the reported denial reason to match exactly\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "transfer-from" => {
@@ -5583,6 +5763,7 @@ fn subcommand_help(cmd: &str) -> String {
              \x20 --rpc-timeout <secs>        Per-request RPC timeout in seconds (default 30)\n\
              \x20 --inclusion-fee <stroops>   Override inclusion fee in stroops (u32)\n\
              \x20 --expect-blocked            Exit 0 only if the guard policy blocks the call before broadcast\n\
+             \x20 --expect-reason <symbol>    With --expect-blocked: require the reported denial reason to match exactly\n\
              \x20 -h, --help                  Print this help message\n".to_string()
         }
         "heartbeat" => {
