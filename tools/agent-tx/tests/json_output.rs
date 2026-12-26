@@ -1140,7 +1140,11 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     assert_eq!(value["policy_version"], 2);
     assert_eq!(value["policy_hash"], "ab".repeat(32));
     assert!(value.get("network").is_none(), "{value}");
-    assert_eq!(value["status"]["has_policy"].as_bool(), Some(true), "{value}");
+    assert_eq!(
+        value["status"]["has_policy"].as_bool(),
+        Some(true),
+        "{value}"
+    );
     assert_eq!(value["status"]["policy_revision"], 3);
     assert_eq!(value["status"]["window_remaining"], 500);
     assert_eq!(value["status"]["paused"].as_bool(), Some(true), "{value}");
@@ -1195,7 +1199,11 @@ fn verify_json_shape_covers_installed_and_missing_policy() {
     assert_eq!(value["initialized"].as_bool(), Some(true), "{value}");
     assert!(value["policy_version"].is_null(), "{value}");
     assert_eq!(value["policy_hash"], NO_POLICY_DIGEST_HEX);
-    assert_eq!(value["status"]["has_policy"].as_bool(), Some(false), "{value}");
+    assert_eq!(
+        value["status"]["has_policy"].as_bool(),
+        Some(false),
+        "{value}"
+    );
     assert!(value["status"]["window_remaining"].is_null(), "{value}");
     assert_eq!(value["ledger"], 1_025);
 }

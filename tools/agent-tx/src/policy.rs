@@ -1189,7 +1189,11 @@ pub(crate) fn run_policy_lint(args: &[String]) {
 #[cfg(test)]
 mod tests {
     // Fixture tests name values after policy fields and define local helpers.
-    #![allow(clippy::similar_names, clippy::items_after_statements, clippy::wildcard_imports)]
+    #![allow(
+        clippy::similar_names,
+        clippy::items_after_statements,
+        clippy::wildcard_imports
+    )]
 
     use super::*;
     use crate::{account_strkey, contract_strkey};

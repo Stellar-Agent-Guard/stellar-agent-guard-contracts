@@ -59,7 +59,8 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-#[allow(clippy::wildcard_imports)] // the XDR model is one namespace; listing every type hides the flow
+#[allow(clippy::wildcard_imports)]
+// the XDR model is one namespace; listing every type hides the flow
 use stellar_xdr::*;
 use strkey::KeyKind;
 
