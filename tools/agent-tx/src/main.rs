@@ -42,7 +42,7 @@
 //! and moves the human-readable report to stderr. Without the flag nothing
 //! changes: prose stays the default on stdout.
 //!
-//! Every address-typed flag is validated as a StrKey, and the endpoint is
+//! Every address-typed flag is validated as a `StrKey`, and the endpoint is
 //! resolved from a named preset, *before* the first RPC request — see
 //! `strkey.rs` and `network.rs`, the two helpers that hold those rules.
 
@@ -55,7 +55,12 @@ use base32::strkey_encode;
 use ed25519_dalek::{Signer, SigningKey};
 use network::{Endpoint, Network};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[allow(clippy::wildcard_imports)]
+// the XDR model is one namespace; listing every type hides the flow
 use stellar_xdr::*;
 use strkey::KeyKind;
 
@@ -116,12 +121,13 @@ const INCLUSION_FEE: u32 = 100;
 
 /// Footprint entries `merge_guard_footprint` can add: every `GuardKey` the
 /// auth check reads, plus the guard's instance entry.
+#[allow(clippy::cast_possible_wrap)] // four reads plus the instance entry fit i64
 const GUARD_FOOTPRINT_KEYS: i64 = GuardKey::CHECK_AUTH_READS.len() as i64 + 1;
 /// `ContractLedgerCostV0.fee_write_ledger_entry`, stroops per entry.
 const FEE_WRITE_LEDGER_ENTRY: i64 = 2_500;
-/// `ContractBandwidthV0.fee_tx_size1_kb`, stroops per KiB of envelope.
+/// `ContractBandwidthV0.fee_tx_size1_kb`, stroops per `KiB` of envelope.
 const FEE_TX_SIZE_1KB: i64 = 406;
-/// `ContractHistoricalDataV0.fee_historical1_kb`, stroops per KiB of envelope.
+/// `ContractHistoricalDataV0.fee_historical1_kb`, stroops per `KiB` of envelope.
 const FEE_HISTORICAL_1KB: i64 = 4_059;
 /// `ContractComputeV0.fee_rate_per_instructions_increment`, stroops per
 /// 10,000 instructions.
@@ -143,7 +149,11 @@ const fn guard_key_fee_floor() -> i64 {
 /// Stroops added to the declared resource fee and the total fee for the guard
 /// keys the simulation may not have priced. See the derivation above.
 const GUARD_KEY_FEE_BUMP: u32 = 100_000;
-const _: () = assert!(guard_key_fee_floor() <= GUARD_KEY_FEE_BUMP as i64);
+// `u32` to `i64` is lossless, but `i64::from` is not const-callable on the
+// pinned toolchain.
+#[allow(clippy::cast_lossless)]
+const GUARD_KEY_FEE_BUMP_I64: i64 = GUARD_KEY_FEE_BUMP as i64;
+const _: () = assert!(guard_key_fee_floor() <= GUARD_KEY_FEE_BUMP_I64);
 
 /// Outcome of the transaction submission process.
 #[derive(Debug, PartialEq)]
@@ -220,10 +230,9 @@ fn secret_to_seed(secret: &str) -> [u8; 32] {
 /// Pass `"-"` to read from stdin. The returned string is trimmed of trailing
 /// whitespace so that a `echo "S..." > secret.txt` workflow works without
 /// having to strip the newline manually. The file or stdin must contain a
-/// valid StrKey secret seed (`S...`); validation is left to the caller.
+/// valid `StrKey` secret seed (`S...`); validation is left to the caller.
 fn read_secret_from_file(path: &str) -> Result<String, String> {
     let raw = if path == "-" {
-        use std::io::Read;
         let mut buf = String::new();
         std::io::stdin()
             .read_to_string(&mut buf)
@@ -358,6 +367,7 @@ trait PreflightRpc {
 }
 
 impl Rpc {
+    #[must_use]
     fn new(url: String, timeout: Duration) -> Self {
         let agent = ureq::AgentBuilder::new().timeout(timeout).build();
         Self {
@@ -369,7 +379,11 @@ impl Rpc {
 
     /// One JSON-RPC request, bounded by the timeout, with every failure
     /// classified rather than panicking.
-    fn post(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+    fn post(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -395,8 +409,7 @@ impl Rpc {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string());
         let response = match response {
-            Ok(response) => response,
-            Err(ureq::Error::Status(_, response)) => response,
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(error)) if is_io_timeout(&error) => return Err(timeout()),
             Err(ureq::Error::Transport(error)) => {
                 return Err(RpcError {
@@ -441,8 +454,7 @@ impl Rpc {
                 message: err
                     .get("message")
                     .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| err.to_string()),
+                    .map_or_else(|| err.to_string(), str::to_string),
             });
         }
         if !(200..300).contains(&status) {
@@ -464,7 +476,7 @@ impl Rpc {
     }
 
     fn try_latest_ledger(&self) -> Result<u32, RpcError> {
-        let res = self.post("getLatestLedger", serde_json::json!({}))?;
+        let res = self.post("getLatestLedger", &serde_json::json!({}))?;
         parse_latest_ledger(&res)
     }
 
@@ -496,7 +508,7 @@ impl Rpc {
         };
         let res = self.post(
             "getLedgerEntries",
-            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
+            &serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
         )?;
         parse_account_seq(&res, account)
     }
@@ -508,23 +520,23 @@ impl Rpc {
     fn simulate(&self, envelope: &str) -> serde_json::Value {
         rpc_or_exit(self.post(
             "simulateTransaction",
-            serde_json::json!({ "transaction": envelope }),
+            &serde_json::json!({ "transaction": envelope }),
         ))
     }
 
     fn send(&self, envelope: &str) -> Result<serde_json::Value, RpcError> {
         self.post(
             "sendTransaction",
-            serde_json::json!({ "transaction": envelope }),
+            &serde_json::json!({ "transaction": envelope }),
         )
     }
 
     fn get_tx(&self, hash: &str) -> Result<serde_json::Value, RpcError> {
-        self.post("getTransaction", serde_json::json!({ "hash": hash }))
+        self.post("getTransaction", &serde_json::json!({ "hash": hash }))
     }
 
     fn inclusion_fee(&self) -> Result<Option<u32>, RpcError> {
-        let stats = self.post("getFeeStats", serde_json::json!({}))?;
+        let stats = self.post("getFeeStats", &serde_json::json!({}))?;
         Ok(parse_inclusion_fee(&stats))
     }
 }
@@ -546,7 +558,7 @@ impl PreflightRpc for Rpc {
         let key = guard_instance_key(guard);
         let res = rpc_or_exit(self.post(
             "getLedgerEntries",
-            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
+            &serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
         ));
         let entry = res["entries"][0]["xdr"]
             .as_str()
@@ -562,11 +574,14 @@ impl PreflightRpc for Rpc {
             .storage
             .unwrap_or_default()
             .iter()
-            .find_map(|item| match &item.val {
-                ScVal::Bytes(bytes) if bytes.0.len() == 32 => {
-                    Some(bytes.0.as_slice().try_into().expect("agent key length"))
+            .find_map(|item| {
+                let ScVal::Bytes(bytes) = &item.val else {
+                    return None;
+                };
+                if bytes.0.len() != 32 {
+                    return None;
                 }
-                _ => None,
+                Some(bytes.0.as_slice().try_into().expect("agent key length"))
             })
             .expect("registered agent public key not found in guard instance storage")
     }
@@ -752,7 +767,7 @@ fn scval_str(v: &ScVal) -> String {
     }
 }
 
-fn print_events(events: &serde_json::Value, reporter: &Reporter) {
+fn print_events(events: &serde_json::Value, reporter: Reporter) {
     let Some(arr) = events.as_array() else {
         return;
     };
@@ -799,7 +814,7 @@ struct Reporter {
 impl Reporter {
     /// One line of the human-readable report: stdout normally, stderr under
     /// `--json`, where stdout is reserved for the object.
-    fn line(&self, args: std::fmt::Arguments<'_>) {
+    fn line(self, args: std::fmt::Arguments<'_>) {
         if self.json {
             eprintln!("{args}");
         } else {
@@ -808,7 +823,7 @@ impl Reporter {
     }
 
     /// The run's structured object — printed once, and only under `--json`.
-    fn emit(&self, report: &RunReport) {
+    fn emit(self, report: &RunReport) {
         if self.json {
             println!("{}", report.to_json());
         }
@@ -817,7 +832,7 @@ impl Reporter {
     /// Complete a verdict with what this run actually knows: the latest ledger
     /// sequence it observed (for commands that query one) and the resolved
     /// network preset.
-    fn complete(&self, report: RunReport, ledger: Option<u32>) -> RunReport {
+    fn complete(self, report: RunReport, ledger: Option<u32>) -> RunReport {
         let report = report.with_network(self.network);
         match ledger {
             Some(ledger) => report.with_ledger(ledger),
@@ -865,6 +880,7 @@ struct RunReport {
 const CHECK_NO_AUTH_NOTE: &str = "unsigned simulation: no authorization entry or __check_auth evaluation occurred; this is not a policy verdict";
 
 impl RunReport {
+    #[must_use]
     fn new(outcome: &'static str, reason: Option<String>) -> Self {
         Self {
             outcome,
@@ -878,6 +894,7 @@ impl RunReport {
     }
 
     /// A run whose call the policy admitted.
+    #[must_use]
     fn allowed() -> Self {
         Self::new("allowed", None)
     }
@@ -885,6 +902,7 @@ impl RunReport {
     /// A successful unsigned `check` simulation. The call was well-formed and
     /// costed, but `check` sends no auth entry, so `__check_auth` never ran and
     /// this is not a guard policy verdict.
+    #[must_use]
     fn simulated_check() -> Self {
         Self::new("simulated", None)
             .with_auth_checked(false)
@@ -893,36 +911,43 @@ impl RunReport {
 
     /// A run the policy rejected, carrying the reason symbol behind the
     /// rejection (always present: see [`sim_reason`]).
+    #[must_use]
     fn blocked(reason: String) -> Self {
         Self::new("blocked", Some(reason))
     }
 
     /// A run that produced no admission verdict — or whose submission failed —
     /// with a stable symbol naming the failure.
+    #[must_use]
     fn failed(reason: &str) -> Self {
         Self::new("failed", Some(reason.to_string()))
     }
 
+    #[must_use]
     fn with_ledger(mut self, ledger: u32) -> Self {
         self.ledger = Some(ledger);
         self
     }
 
+    #[must_use]
     fn with_network(mut self, network: Option<Network>) -> Self {
         self.network = network.map(|network| network.name().to_string());
         self
     }
 
+    #[must_use]
     fn with_tx_hash(mut self, hash: &str) -> Self {
         self.tx_hash = Some(hash.to_string());
         self
     }
 
+    #[must_use]
     fn with_auth_checked(mut self, auth_checked: bool) -> Self {
         self.auth_checked = Some(auth_checked);
         self
     }
 
+    #[must_use]
     fn with_note(mut self, note: &'static str) -> Self {
         self.note = Some(note);
         self
@@ -985,15 +1010,12 @@ fn decode_event(event: &serde_json::Value) -> Option<DiagnosticEvent> {
 /// token event, the host's `fn_call … __check_auth`) is not a policy reason.
 fn auth_checked_block_topics(event: &DiagnosticEvent) -> Option<&[ScVal]> {
     let ContractEventBody::V0(body) = &event.event.body;
-    let is_symbol = |topic: &ScVal, expected: &str| matches!(topic, ScVal::Symbol(symbol) if symbol.0.as_slice() == expected.as_bytes());
-    match body.topics.as_slice() {
-        topics @ [name, outcome, ..]
-            if is_symbol(name, "event_auth_checked") && is_symbol(outcome, "blocked") =>
-        {
-            Some(topics)
-        }
-        _ => None,
-    }
+    let is_symbol = |value: &ScVal, expected: &str| matches!(value, ScVal::Symbol(symbol) if symbol.0.as_slice() == expected.as_bytes());
+    let topics = body.topics.as_slice();
+    let [name, outcome, ..] = topics else {
+        return None;
+    };
+    (is_symbol(name, "event_auth_checked") && is_symbol(outcome, "blocked")).then_some(topics)
 }
 
 /// The reason symbol of the first guard rejection among a simulation's
@@ -1002,9 +1024,11 @@ fn event_block_reason(simulation: &serde_json::Value) -> Option<String> {
     simulation_events(simulation)?
         .iter()
         .filter_map(decode_event)
-        .find_map(|event| match auth_checked_block_topics(&event)?.last()? {
-            ScVal::Symbol(symbol) => reason_symbol(&symbol.to_string()),
-            _ => None,
+        .find_map(|event| {
+            let ScVal::Symbol(symbol) = auth_checked_block_topics(&event)?.last()? else {
+                return None;
+            };
+            reason_symbol(&symbol.to_string())
         })
 }
 
@@ -1056,15 +1080,15 @@ fn simulation_error_message(simulation: &serde_json::Value) -> Option<String> {
     let error = simulation.get("error")?;
     if error.is_null() {
         None
-    } else if let Some(message) = error.as_str() {
-        Some(message.to_string())
     } else {
-        Some(
-            error["message"]
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| error.to_string()),
-        )
+        Some(error.as_str().map_or_else(
+            || {
+                error["message"]
+                    .as_str()
+                    .map_or_else(|| error.to_string(), str::to_string)
+            },
+            str::to_string,
+        ))
     }
 }
 
@@ -1108,20 +1132,20 @@ enum GuardKey {
 
 impl GuardKey {
     /// Every key `__check_auth` touches, in footprint order.
-    const CHECK_AUTH_READS: [GuardKey; 4] = [
-        GuardKey::Policy,
-        GuardKey::Window,
-        GuardKey::LastHeartbeat,
-        GuardKey::AdminFrozen,
+    const CHECK_AUTH_READS: [Self; 4] = [
+        Self::Policy,
+        Self::Window,
+        Self::LastHeartbeat,
+        Self::AdminFrozen,
     ];
 
     /// The `DataKey` variant name, which is also its on-ledger symbol.
     fn variant(self) -> &'static str {
         match self {
-            GuardKey::Policy => "Policy",
-            GuardKey::Window => "Window",
-            GuardKey::LastHeartbeat => "LastHeartbeat",
-            GuardKey::AdminFrozen => "AdminFrozen",
+            Self::Policy => "Policy",
+            Self::Window => "Window",
+            Self::LastHeartbeat => "LastHeartbeat",
+            Self::AdminFrozen => "AdminFrozen",
         }
     }
 
@@ -1193,16 +1217,16 @@ impl StorageTarget {
 enum WriteCondition {
     /// Always declared read-write (e.g. the contract instance key, on which the engine may bump/write TTL).
     Always,
-    /// Never written during agent-initiated invocations (e.g. Policy and AdminFrozen are read-only for agent transactions; only admin calls write them).
+    /// Never written during agent-initiated invocations (e.g. `Policy` and `AdminFrozen` are read-only for agent transactions; only admin calls write them).
     Never,
     /// Written on spend/transfer operations (e.g. Window rolling spend ledger).
     OnTransfer,
-    /// Written on heartbeat operations (e.g. LastHeartbeat timestamp).
+    /// Written on heartbeat operations (e.g. `LastHeartbeat` timestamp).
     OnHeartbeat,
 }
 
 impl WriteCondition {
-    fn is_written(&self, kind: CallKind) -> bool {
+    fn is_written(self, kind: CallKind) -> bool {
         match self {
             Self::Always => true,
             Self::Never => false,
@@ -1221,9 +1245,9 @@ struct StorageKeyTouch {
 ///
 /// Cross-reference: Core ABI storage-touch specification (issue #354 / SPEC §1.1).
 /// - Policy: read by all invocations for policy rules / DMS grace, never written by agent calls.
-/// - AdminFrozen: read by all invocations to check account kill-switch, never written by agent calls.
+/// - `AdminFrozen`: read by all invocations to check account kill-switch, never written by agent calls.
 /// - Window: rolling spend ledger; read by all calls, written only on transfer/transfer-from spend.
-/// - LastHeartbeat: agent liveness timestamp; read by transfers to enforce DMS, written by heartbeat.
+/// - `LastHeartbeat`: agent liveness timestamp; read by transfers to enforce DMS, written by heartbeat.
 /// - Instance: contains contract instance, admin, and agent pubkey; declared read-write as engine may write TTL.
 const GUARD_STORAGE_TOUCHES: &[StorageKeyTouch] = &[
     StorageKeyTouch {
@@ -1286,23 +1310,23 @@ fn merge_guard_footprint(
     guard: &ScAddress,
     kind: CallKind,
 ) -> LedgerFootprint {
-    let mut ro: Vec<LedgerKey> = fp.read_only.iter().cloned().collect();
-    let mut rw: Vec<LedgerKey> = fp.read_write.iter().cloned().collect();
+    let mut read_only_keys: Vec<LedgerKey> = fp.read_only.iter().cloned().collect();
+    let mut read_write_keys: Vec<LedgerKey> = fp.read_write.iter().cloned().collect();
 
     for touch in GUARD_STORAGE_TOUCHES {
         let key = touch.target.to_ledger_key(guard);
         if touch.written_on.is_written(kind) {
-            ro.retain(|k| k != &key);
-            if !rw.contains(&key) {
-                rw.push(key);
+            read_only_keys.retain(|k| k != &key);
+            if !read_write_keys.contains(&key) {
+                read_write_keys.push(key);
             }
-        } else if !rw.contains(&key) && !ro.contains(&key) {
-            ro.push(key);
+        } else if !read_write_keys.contains(&key) && !read_only_keys.contains(&key) {
+            read_only_keys.push(key);
         }
     }
 
-    fp.read_only = VecM::try_from(ro).expect("read_only footprint bound");
-    fp.read_write = VecM::try_from(rw).expect("read_write footprint bound");
+    fp.read_only = VecM::try_from(read_only_keys).expect("read_only footprint bound");
+    fp.read_write = VecM::try_from(read_write_keys).expect("read_write footprint bound");
     fp
 }
 
@@ -1320,13 +1344,15 @@ struct Args {
     inclusion_fee_override: Option<u32>,
 }
 
+#[allow(clippy::too_many_lines)] // the verdict and its human-readable report belong together
 fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i32> {
-    let (agent, source_pk) = if let Some(secret) = &args.secret {
-        let agent = SigningKey::from_bytes(&secret_to_seed(secret));
-        let pubkey = agent.verifying_key().to_bytes();
-        (Some(agent), pubkey)
-    } else {
-        (None, rpc.registered_agent_pubkey(&args.guard))
+    let (agent, source_pk) = match &args.secret {
+        Some(secret) => {
+            let agent = SigningKey::from_bytes(&secret_to_seed(secret));
+            let pubkey = agent.verifying_key().to_bytes();
+            (Some(agent), pubkey)
+        }
+        None => (None, rpc.registered_agent_pubkey(&args.guard)),
     };
     let source_g = account_strkey(&source_pk);
     let seq = rpc.account_seq(&source_g).saturating_add(1);
@@ -1397,7 +1423,7 @@ fn preflight<R: PreflightRpc>(call: &Call, args: &Args, rpc: &R) -> Result<(), i
         args.reporter.line(format_args!("  message: {message}"));
         if let Some(events) = simulation_events(&sim) {
             args.reporter.line(format_args!("  diagnostic events:"));
-            print_events(&serde_json::Value::Array(events.clone()), &args.reporter);
+            print_events(&serde_json::Value::Array(events.clone()), args.reporter);
         }
         args.reporter.line(format_args!("  broadcast: no"));
         if let Some((expected, actual)) = expected_reason_mismatch.as_ref() {
@@ -1562,7 +1588,8 @@ fn build_auth_entry(
 /// (Stellar starts an account's sequence at `ledger << 32`), which is always
 /// below the current ledger, so the two schemes cannot overlap either.
 fn auth_nonce(latest_ledger: u32, entropy: u32) -> i64 {
-    ((u64::from(latest_ledger) << 32) | u64::from(entropy)) as i64
+    let bits = (u64::from(latest_ledger) << 32) | u64::from(entropy);
+    i64::from_ne_bytes(bits.to_ne_bytes())
 }
 
 /// [`auth_nonce`] with the low half drawn from the OS's secure RNG.
@@ -1571,6 +1598,16 @@ fn fresh_auth_nonce(latest_ledger: u32) -> i64 {
     getrandom::getrandom(&mut entropy)
         .unwrap_or_else(|e| exit_with(format!("cannot draw an auth nonce: OS RNG failed: {e}")));
     auth_nonce(latest_ledger, u32::from_le_bytes(entropy))
+}
+
+/// Split an `i128` into the two words `Int128Parts` stores, without a cast
+/// that could silently truncate or change the sign.
+fn i128_parts(value: i128) -> Int128Parts {
+    let bytes = value.to_le_bytes();
+    Int128Parts {
+        hi: i64::from_le_bytes(bytes[8..].try_into().expect("high i128 word")),
+        lo: u64::from_le_bytes(bytes[..8].try_into().expect("low i128 word")),
+    }
 }
 
 /// The transaction hash: SHA-256 over `network_id || ENVELOPE_TYPE_TX || tx`.
@@ -1645,10 +1682,7 @@ impl Call {
                 args: VecM::try_from(vec![
                     ScVal::Address(guard.clone()),
                     ScVal::Address(to.clone()),
-                    ScVal::I128(Int128Parts {
-                        lo: *amount as u64,
-                        hi: (*amount >> 64) as i64,
-                    }),
+                    ScVal::I128(i128_parts(*amount)),
                 ])
                 .expect("arg count"),
             },
@@ -1666,10 +1700,7 @@ impl Call {
                     ScVal::Address(guard.clone()),
                     ScVal::Address(from.clone()),
                     ScVal::Address(to.clone()),
-                    ScVal::I128(Int128Parts {
-                        lo: *amount as u64,
-                        hi: (*amount >> 64) as i64,
-                    }),
+                    ScVal::I128(i128_parts(*amount)),
                 ])
                 .expect("arg count"),
             },
@@ -1682,6 +1713,7 @@ impl Call {
     }
 }
 
+#[allow(clippy::too_many_lines)] // simulate, sign, submit and poll are one auditable flow
 fn run(call: &Call, args: &Args) -> RunOutcome {
     let guard = &args.guard;
     let Some(secret) = args.secret.as_deref() else {
@@ -1726,14 +1758,14 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
     // `__check_auth` touched; the merge below is a safety net for any key the
     // preflight could not see.
     let op = invoke_op(&invocation, auth.clone());
-    let env0 = build_initial_envelope(
+    let simulation_envelope = build_initial_envelope(
         &MuxedAccount::Ed25519(Uint256(source_pk)),
         seq,
         op,
         guard,
         call.kind(),
     );
-    let sim = args.rpc.simulate(&b64_encode_xdr(&env0));
+    let sim = args.rpc.simulate(&b64_encode_xdr(&simulation_envelope));
     if std::env::var_os("AGENT_TX_DEBUG").is_some() {
         eprintln!(
             "sim keys: {:?}",
@@ -1773,7 +1805,7 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
         let events = simulation_events(&sim).cloned();
         if let Some(ref events) = events {
             args.reporter.line(format_args!("  diagnostic events:"));
-            print_events(&serde_json::Value::Array(events.clone()), &args.reporter);
+            print_events(&serde_json::Value::Array(events.clone()), args.reporter);
         }
         args.reporter.line(format_args!("  broadcast: no"));
         if policy_block && args.expect_blocked && !reason_matches {
@@ -1856,17 +1888,17 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
     // the declared footprint — and the declared `resource_fee` must cover the
     // enlarged footprint or core fails with `insufficient_refundable_fee`.
     let merged = merge_guard_footprint(data.resources.footprint.clone(), guard, call.kind());
-    let added_rw = merged
+    let added_read_write = merged
         .read_write
         .len()
         .saturating_sub(data.resources.footprint.read_write.len());
-    let added_ro = merged
+    let added_read_only = merged
         .read_only
         .len()
         .saturating_sub(data.resources.footprint.read_only.len());
     if std::env::var_os("AGENT_TX_DEBUG").is_some() {
         eprintln!(
-            "footprint merge added {added_rw} rw / {added_ro} ro keys (sim had {} rw, {} ro)",
+            "footprint merge added {added_read_write} rw / {added_read_only} ro keys (sim had {} rw, {} ro)",
             data.resources.footprint.read_write.len(),
             data.resources.footprint.read_only.len(),
         );
@@ -1875,9 +1907,7 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
     // the derivation and failure signature are documented at
     // `GUARD_KEY_FEE_BUMP`.
     data.resources.footprint = merged;
-    data.resource_fee = data
-        .resource_fee
-        .saturating_add(i64::from(GUARD_KEY_FEE_BUMP));
+    data.resource_fee = data.resource_fee.saturating_add(GUARD_KEY_FEE_BUMP_I64);
     let min_fee: u32 = sim["minResourceFee"]
         .as_str()
         .expect("minResourceFee")
@@ -1915,7 +1945,7 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
         operations: VecM::try_from(vec![invoke_op(&invocation, auth)]).expect("op count"),
         ext: TransactionExt::V1(data),
     };
-    let env2 = sign_envelope(
+    let signed_envelope = sign_envelope(
         &TransactionEnvelope::Tx(TransactionV1Envelope {
             tx,
             signatures: VecM::default(),
@@ -1924,14 +1954,14 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
         &agent,
     );
     if std::env::var_os("AGENT_TX_DEBUG").is_some() {
-        eprintln!("envelope: {}", b64_encode_xdr(&env2));
+        eprintln!("envelope: {}", b64_encode_xdr(&signed_envelope));
     }
-    let sent = match args.rpc.send(&b64_encode_xdr(&env2)) {
+    let sent = match args.rpc.send(&b64_encode_xdr(&signed_envelope)) {
         Ok(sent) => sent,
         Err(e) if e.is_timeout() => {
             // The endpoint may have relayed the tx before stalling. Name the
             // hash so the operator checks it before resubmitting.
-            let TransactionEnvelope::Tx(v1) = &env2 else {
+            let TransactionEnvelope::Tx(v1) = &signed_envelope else {
                 unreachable!("sign_envelope builds a v1 envelope")
             };
             rpc_exit(
@@ -1976,16 +2006,16 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
     let mut outcome = None;
     for _ in 0..20 {
         std::thread::sleep(Duration::from_secs(3));
-        let gt = match args.rpc.get_tx(&hash) {
-            Ok(gt) => gt,
+        let tx_response = match args.rpc.get_tx(&hash) {
+            Ok(tx_response) => tx_response,
             Err(e) if e.is_timeout() => {
                 eprintln!("{e}; still polling tx={hash}");
                 continue;
             }
             Err(e) => rpc_exit(&e, None),
         };
-        let st = gt["status"].as_str().unwrap_or("PENDING");
-        if st == "SUCCESS" {
+        let tx_status = tx_response["status"].as_str().unwrap_or("PENDING");
+        if tx_status == "SUCCESS" {
             let report = args
                 .reporter
                 .complete(RunReport::allowed().with_tx_hash(&hash), Some(latest));
@@ -1994,17 +2024,17 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
             args.reporter.emit(&report);
             outcome = Some(RunOutcome::TransactionSuccess {
                 hash: hash.clone(),
-                status: st.to_string(),
+                status: tx_status.to_string(),
             });
             break;
         }
-        if st == "FAILED" {
+        if tx_status == "FAILED" {
             let report = args.reporter.complete(
                 RunReport::failed("tx_failed").with_tx_hash(&hash),
                 Some(latest),
             );
             args.reporter.line(format_args!("RESULT: FAILED tx={hash}"));
-            let result_xdr = gt["resultXdr"].as_str().map(|s| s.to_string());
+            let result_xdr = tx_response["resultXdr"].as_str().map(str::to_string);
             if let Some(ref errx) = result_xdr {
                 args.reporter.line(format_args!("  resultXdr: {errx}"));
             }
@@ -2045,10 +2075,6 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
 ///   "default": "prod"
 /// }
 /// ```
-use std::fs;
-use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
-
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 struct GuardEntry {
     alias: String,
@@ -2166,6 +2192,7 @@ fn cmd_guards_add(cli: &mut Cli) -> Result<(), String> {
     cmd_guards_add_at(cli, &registry_path())
 }
 
+#[allow(clippy::too_many_lines)] // validation, legacy flags and registry edit are one command
 fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), String> {
     let alias = cli.positional_expected(
         "alias",
@@ -2202,20 +2229,20 @@ fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), St
             "--rpc-timeout" => {
                 rpc_timeout = Some(parse_rpc_timeout(
                     &cli.value_expected("--rpc-timeout", "whole seconds e.g. 30")?,
-                )?)
+                )?);
             }
             "--help" | "-h" => {
                 print_guards_subcommand_help("add");
                 return Ok(());
             }
             "--network" => {
-                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?)
+                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?);
             }
             "--rpc-url" => {
-                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?)
+                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?);
             }
             "--network-passphrase" => {
-                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?)
+                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?);
             }
             other if other.starts_with("--") => return Err(cli.unknown(other)),
             other => positionals.push(other.to_string()),
@@ -2362,6 +2389,14 @@ fn resolve_guard(guard_arg: Option<&str>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::cast_possible_truncation)] // fixed-width XDR fixture words
+    #![allow(clippy::cast_sign_loss)] // fixed bit patterns under test
+    #![allow(clippy::cast_possible_wrap)] // fixture values known to fit
+    #![allow(clippy::too_many_lines)] // end-to-end fixtures read top to bottom
+    #![allow(clippy::similar_names)] // fixture names track their encoded values
+    #![allow(clippy::items_after_statements)] // local helpers sit next to their case
+    #![allow(clippy::wildcard_imports)] // tests use the module's full surface
+
     use super::*;
 
     use crate::base32::{base32_decode, base32_encode, B32};
@@ -2538,7 +2573,7 @@ mod tests {
             method: "sendTransaction".to_string(),
             kind: RpcFailureKind::JsonRpc,
             http_status: Some(400),
-            json_rpc_code: Some(serde_json::json!(-32602)),
+            json_rpc_code: Some(serde_json::json!(-32_602)),
             message: "tx_bad_seq".to_string(),
         };
         assert_eq!(rejection.label(), "JSON-RPC REJECTION");
@@ -2655,15 +2690,13 @@ mod tests {
         let guard: ScAddress = "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7"
             .parse()
             .unwrap();
-        match guard {
-            ScAddress::Contract(ContractId(Hash(id))) => {
-                assert_eq!(
-                    contract_strkey(&id),
-                    "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7"
-                );
-            }
-            _ => panic!("expected contract address"),
-        }
+        let ScAddress::Contract(ContractId(Hash(id))) = guard else {
+            panic!("expected contract address");
+        };
+        assert_eq!(
+            contract_strkey(&id),
+            "CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7"
+        );
     }
 
     // ── Guard storage keys vs the contract's DataKey (issue #383) ────────
@@ -2676,7 +2709,8 @@ mod tests {
     fn guard_footprint_declares_exactly_the_check_auth_read_set() {
         let names: Vec<&str> = GuardKey::CHECK_AUTH_READS
             .iter()
-            .map(|k| k.variant())
+            .copied()
+            .map(GuardKey::variant)
             .collect();
         assert_eq!(names, ["Policy", "Window", "LastHeartbeat", "AdminFrozen"]);
 
@@ -2752,7 +2786,7 @@ mod tests {
         // The figure the documentation quotes.
         assert_eq!(GUARD_FOOTPRINT_KEYS, 5);
         assert_eq!(guard_key_fee_floor(), 22_291);
-        assert!(guard_key_fee_floor() <= i64::from(GUARD_KEY_FEE_BUMP));
+        assert!(guard_key_fee_floor() <= GUARD_KEY_FEE_BUMP_I64);
 
         // The per-key byte bound holds for the keys actually declared.
         let guard: ScAddress = VALID_GUARD.parse().unwrap();
@@ -2928,7 +2962,7 @@ mod tests {
         let rpc = Rpc::new(hung_endpoint(b""), Duration::from_millis(300));
         let started = std::time::Instant::now();
         let err = rpc
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect_err("a silent endpoint must not produce a result");
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -2950,7 +2984,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
         let rpc = Rpc::new(hung_endpoint(preamble), Duration::from_millis(300));
         let err = rpc
-            .post("simulateTransaction", serde_json::json!({}))
+            .post("simulateTransaction", &serde_json::json!({}))
             .expect_err("a truncated body must not produce a result");
         assert!(err.is_timeout(), "{err:?}");
         assert_eq!(err.method, "simulateTransaction");
@@ -2962,7 +2996,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("local addr"));
         drop(listener);
         let err = Rpc::new(url, Duration::from_secs(5))
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect_err("nothing is listening");
         assert_eq!(err.kind, RpcFailureKind::Transport, "{err:?}");
         assert!(!err.is_timeout());
@@ -2972,7 +3006,7 @@ mod tests {
     fn a_responsive_endpoint_is_unaffected_by_the_timeout() {
         let mock = MockRpc::start();
         let result = Rpc::new(mock.url.clone(), Duration::from_secs(5))
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect("mock answers");
         assert_eq!(result["sequence"], 1);
     }
@@ -3242,8 +3276,9 @@ mod tests {
     }
 
     impl MockRpc {
+        #[must_use]
         fn start() -> Self {
-            use std::io::{BufRead, BufReader, Read, Write};
+            use std::io::{BufRead, BufReader, Write};
 
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
             let url = format!("http://{}", listener.local_addr().expect("local addr"));
@@ -3739,8 +3774,7 @@ mod tests {
             "/tmp/agent_tx_test_secret_{}.txt",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(12345)
+                .map_or(12_345, |d| d.subsec_nanos())
         );
         std::fs::write(&path, format!("{VALID_SECRET}\n")).expect("write temp secret file");
 
@@ -3772,8 +3806,7 @@ mod tests {
             "/tmp/agent_tx_test_secret_prec_{}.txt",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(12345)
+                .map_or(12_345, |d| d.subsec_nanos())
         );
         std::fs::write(&path, format!("{VALID_SECRET}\n")).expect("write temp secret file");
 
@@ -4303,7 +4336,7 @@ mod tests {
         let mut rng = CodecRng(0xfeed_cafe_babe_cafe);
         let versions = [VER_ACCOUNT, VER_CONTRACT, VER_SECRET];
         for i in 0..100u32 {
-            let version = versions[(i as usize) % versions.len()];
+            let version = versions[usize::try_from(i).expect("index fits") % versions.len()];
             let mut payload = [0u8; 32];
             rng.fill(&mut payload);
             let encoded = strkey_encode(version, &payload);
@@ -5030,8 +5063,7 @@ mod tests {
     fn temp_registry_path(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         std::env::temp_dir().join(format!(
             "agent_tx_reg_{name}_{}_{nanos}.json",
             std::process::id()
@@ -5149,6 +5181,7 @@ struct Cli<'a> {
 }
 
 /// The valid flags recognized by each subcommand.
+#[allow(clippy::too_many_lines)] // one flat table per subcommand, read top to bottom
 fn valid_flags_for_subcommand(cmd: &str) -> &'static [&'static str] {
     match cmd {
         "preflight" => &[
@@ -5267,6 +5300,7 @@ const TRANSFER_ONLY_FLAGS: &[&str] = &[
 ];
 
 impl<'a> Cli<'a> {
+    #[must_use]
     fn new(cmd: &'a str, argv: &'a [String]) -> Self {
         Self { cmd, argv, pos: 0 }
     }
@@ -5307,7 +5341,7 @@ impl<'a> Cli<'a> {
     }
 }
 
-/// Validate a StrKey argument and parse it into the XDR address type. Parsing
+/// Validate a `StrKey` argument and parse it into the XDR address type. Parsing
 /// cannot fail after `strkey::validate_key` accepted the value: the version,
 /// length and checksum checks above are exactly what `ScAddress::from_str`
 /// requires.
@@ -5321,12 +5355,15 @@ fn validate_address(field: &str, kind: KeyKind, value: &str) -> Result<ScAddress
 }
 
 fn parse_rpc_timeout(raw: &str) -> Result<Duration, String> {
-    match raw.parse::<u64>() {
-        Ok(secs) if secs > 0 => Ok(Duration::from_secs(secs)),
-        _ => Err(format!(
-            "invalid --rpc-timeout '{raw}': expected a whole number of seconds greater than 0"
-        )),
-    }
+    raw.parse::<u64>()
+        .ok()
+        .filter(|&secs| secs > 0)
+        .map(Duration::from_secs)
+        .ok_or_else(|| {
+            format!(
+                "invalid --rpc-timeout '{raw}': expected a whole number of seconds greater than 0"
+            )
+        })
 }
 
 fn parse_amount(raw: &str) -> Result<i128, String> {
@@ -5337,7 +5374,7 @@ fn parse_amount(raw: &str) -> Result<i128, String> {
 
 /// One invocation's inputs, fully checked. Building a `Request` performs no
 /// network I/O: the guard, token, recipient and secret are all validated as
-/// StrKeys and the endpoint is resolved from a preset before an `Rpc` exists.
+/// `StrKeys` and the endpoint is resolved from a preset before an `Rpc` exists.
 #[derive(Debug)]
 struct Request {
     guard: ScAddress,
@@ -5390,6 +5427,8 @@ impl Request {
 }
 
 /// The flags each subcommand takes, collected and then validated in one pass.
+#[allow(clippy::too_many_lines)] // all flags are validated in one pass before any network I/O
+#[allow(clippy::similar_names)] // token/token_field and secret/secret_field name the value and its flag
 fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
     let mut cli = Cli::new(cmd, argv);
     let mut guard = None;
@@ -5443,24 +5482,24 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
             }
             "--guard" => guard = Some(cli.value_expected("--guard", "contract ID 'C...'")?),
             "--token" | "--asset" => {
-                token_field = flag.clone();
+                token_field.clone_from(&flag);
                 token = Some(cli.value_expected(&flag, "contract ID 'C...'")?);
             }
             "--from" => {
                 from =
-                    Some(cli.value_expected("--from", "account ID 'G...' or contract ID 'C...'")?)
+                    Some(cli.value_expected("--from", "account ID 'G...' or contract ID 'C...'")?);
             }
             "--to" => {
                 to =
                     Some(cli.value_expected(
                         "--to",
                         "recipient account ID 'G...' or contract ID 'C...'",
-                    )?)
+                    )?);
             }
             "--amount" => {
                 amount = Some(parse_amount(
                     &cli.value_expected("--amount", "integer i128")?,
-                )?)
+                )?);
             }
             "--inclusion-fee" => {
                 let raw = cli.value_expected("--inclusion-fee", "stroops as u32")?;
@@ -5469,7 +5508,7 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
                 })?);
             }
             "--agent-secret" | "--secret" => {
-                secret_field = flag.clone();
+                secret_field.clone_from(&flag);
                 let val = cli.value_expected(&flag, "secret seed 'S...'")?;
                 // If the value is "-" treat it as stdin (same as --agent-secret-file -).
                 if val == "-" {
@@ -5483,23 +5522,23 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
                 }
             }
             "--agent-secret-file" => {
-                secret_field = flag.clone();
+                secret_field.clone_from(&flag);
                 secret_file =
                     Some(cli.value_expected("--agent-secret-file", "file path or '-' for stdin")?);
             }
             "--network" => {
-                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?)
+                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?);
             }
             "--rpc-url" => {
-                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?)
+                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?);
             }
             "--network-passphrase" => {
-                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?)
+                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?);
             }
             "--rpc-timeout" => {
                 rpc_timeout = parse_rpc_timeout(
                     &cli.value_expected("--rpc-timeout", "whole seconds e.g. 30")?,
-                )?
+                )?;
             }
             "--expect-blocked" => expect_blocked = true,
             "--expect-reason" => {
@@ -5685,6 +5724,13 @@ fn print_help() {
     println!("{}", tool_help());
 }
 
+#[allow(clippy::needless_pass_by_value)] // callers pass owned format!/String errors
+fn exit_with(message: String) -> ! {
+    eprintln!("Error: {message}");
+    std::process::exit(1)
+}
+
+#[allow(clippy::too_many_lines)] // each subcommand's help text is one literal
 fn subcommand_help(cmd: &str) -> String {
     match cmd {
         "policy-hash" => policy::policy_hash_help(),
@@ -5984,12 +6030,12 @@ fn cmd_policy(
     rpc: &Rpc,
     guard: &ScAddress,
     _passphrase: &str,
-    reporter: &Reporter,
+    reporter: Reporter,
 ) -> Result<(), String> {
     let policy_key = guard_data_key(guard, GuardKey::Policy);
     let res = rpc_or_exit(rpc.post(
         "getLedgerEntries",
-        serde_json::json!({ "keys": [b64_encode_xdr(&policy_key)] }),
+        &serde_json::json!({ "keys": [b64_encode_xdr(&policy_key)] }),
     ));
 
     let entries = res["entries"].as_array().ok_or("no entries in response")?;
@@ -6003,18 +6049,14 @@ fn cmd_policy(
     let entry_xdr = entry["xdr"].as_str().ok_or("missing xdr")?;
     let le: LedgerEntryData = xdr(entry_xdr);
 
-    match le {
-        LedgerEntryData::ContractData(cdata) => match cdata.val {
-            ScVal::Void => {
-                print_policy(reporter, None);
-            }
-            other => {
-                // Pretty-print the policy ScVal
-                print_policy(reporter, Some(&scval_str(&other)));
-            }
-        },
-        _ => {
-            return Err("unexpected ledger entry type".to_string());
+    let LedgerEntryData::ContractData(cdata) = le else {
+        return Err("unexpected ledger entry type".to_string());
+    };
+    match cdata.val {
+        ScVal::Void => print_policy(reporter, None),
+        other => {
+            // Pretty-print the policy ScVal
+            print_policy(reporter, Some(&scval_str(&other)));
         }
     }
 
@@ -6024,7 +6066,7 @@ fn cmd_policy(
 /// The installed policy as this command prints it: `null` or the rendered
 /// `PolicyConfig` by default, and one `{"policy": ...}` object under `--json`
 /// (the same rendering as a JSON string, so the flag never prints prose).
-fn print_policy(reporter: &Reporter, rendered: Option<&str>) {
+fn print_policy(reporter: Reporter, rendered: Option<&str>) {
     if reporter.json {
         println!("{}", serde_json::json!({ "policy": rendered }));
     } else {
@@ -6036,6 +6078,7 @@ fn print_policy(reporter: &Reporter, rendered: Option<&str>) {
 /// and native types instead of being flattened to prose. A 128-bit integer
 /// outside the 64-bit range has no `serde_json` number and becomes its decimal
 /// string, as a cap near `i128::MAX` would otherwise panic.
+#[allow(clippy::match_same_arms)] // distinct XDR integer widths intentionally share one JSON number arm
 fn scval_json(value: &ScVal) -> serde_json::Value {
     match value {
         ScVal::Bool(flag) => serde_json::Value::Bool(*flag),
@@ -6074,10 +6117,10 @@ fn instance_key_name(key: &ScVal) -> Option<String> {
     let ScVal::Vec(Some(items)) = key else {
         return None;
     };
-    match items.0.as_slice() {
-        [ScVal::Symbol(symbol)] => Some(symbol.to_string()),
-        _ => None,
-    }
+    let [ScVal::Symbol(symbol)] = items.0.as_slice() else {
+        return None;
+    };
+    Some(symbol.to_string())
 }
 
 /// Run one permissionless read entrypoint in simulation and return its value.
@@ -6112,7 +6155,7 @@ fn simulate_read(rpc: &Rpc, guard: &ScAddress, function: &str) -> Result<ScVal, 
 /// freeze state, and the registered admin and agent key. It simulates the
 /// contract's own `status()` and `policy_hash()` reads and fetches the instance
 /// entry, so it signs nothing, submits nothing, and can be repeated freely.
-fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: &Reporter) -> Result<(), String> {
+fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: Reporter) -> Result<(), String> {
     let ScAddress::Contract(ContractId(Hash(guard_id))) = guard else {
         return Err(format!("`verify` needs a contract address, got {guard:?}"));
     };
@@ -6125,7 +6168,7 @@ fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: &Reporter) -> Result<(), S
 
     let res = rpc_or_exit(rpc.post(
         "getLedgerEntries",
-        serde_json::json!({ "keys": [b64_encode_xdr(&guard_instance_key(guard))] }),
+        &serde_json::json!({ "keys": [b64_encode_xdr(&guard_instance_key(guard))] }),
     ));
     let mut initialized = false;
     let mut admin: Option<String> = None;
@@ -6139,7 +6182,7 @@ fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: &Reporter) -> Result<(), S
         if let LedgerEntryData::ContractData(entry) = &entry {
             if let ScVal::ContractInstance(instance) = &entry.val {
                 let storage = instance.storage.clone().unwrap_or_default();
-                for item in storage.iter() {
+                for item in storage.as_slice() {
                     match instance_key_name(&item.key).as_deref() {
                         Some("Initialized") => initialized = matches!(&item.val, ScVal::Bool(true)),
                         Some("Admin") => admin = Some(scval_str(&item.val)),
@@ -6206,23 +6249,32 @@ fn guard_diagnostic_reason(events: &[serde_json::Value], guard: &ScAddress) -> O
             return None;
         }
         let ContractEventBody::V0(body) = &decoded.event.body;
-        let topic = |index: usize| match body.topics.get(index) {
-            Some(ScVal::Symbol(symbol)) => Some(symbol.to_string()),
-            _ => None,
+        let topic = |index: usize| {
+            body.topics.get(index).and_then(|value| {
+                if let ScVal::Symbol(symbol) = value {
+                    Some(symbol.to_string())
+                } else {
+                    None
+                }
+            })
         };
         if topic(0).as_deref() != Some("event_auth_checked")
             || topic(1).as_deref() != Some("blocked")
         {
             return None;
         }
-        body.topics.last().and_then(|last| match last {
-            ScVal::Symbol(symbol) => reason_symbol(&String::from_utf8_lossy(&symbol.0)),
-            _ => None,
+        body.topics.last().and_then(|last| {
+            if let ScVal::Symbol(symbol) = last {
+                reason_symbol(&String::from_utf8_lossy(&symbol.0))
+            } else {
+                None
+            }
         })
     })
 }
 
 /// Simulate a prospective transfer and display the decision (allowed/blocked with reason)
+#[allow(clippy::too_many_lines)] // one simulation and its two output shapes stay together
 fn cmd_check(
     rpc: &Rpc,
     guard: &ScAddress,
@@ -6231,7 +6283,7 @@ fn cmd_check(
     amount: i128,
     passphrase: &str,
     reporter: Reporter,
-) -> Result<(), String> {
+) {
     // Build a transfer invocation and simulate it without auth
     // This shows whether the transfer would be allowed by policy
     let invocation = InvokeContractArgs {
@@ -6240,10 +6292,7 @@ fn cmd_check(
         args: VecM::try_from(vec![
             ScVal::Address(guard.clone()),
             ScVal::Address(to.clone()),
-            ScVal::I128(Int128Parts {
-                lo: amount as u64,
-                hi: (amount >> 64) as i64,
-            }),
+            ScVal::I128(i128_parts(amount)),
         ])
         .expect("arg count"),
     };
@@ -6293,24 +6342,17 @@ fn cmd_check(
     } else {
         reporter.line(format_args!("result: allowed"));
         if let Some(fee) = sim["minResourceFee"].as_str() {
-            reporter.line(format_args!("estimated_fee_stroops: {}", fee));
+            reporter.line(format_args!("estimated_fee_stroops: {fee}"));
         }
     }
     reporter.emit(&report);
-
-    Ok(())
-}
-
-fn exit_with(message: String) -> ! {
-    eprintln!("Error: {message}");
-    std::process::exit(1)
 }
 
 fn run_guards(argv: &[String]) {
     // The registry subcommands report an edit, not a transfer verdict, so
     // there is no object to emit: say so instead of silently ignoring a flag
     // the other subcommands honour.
-    if argv.iter().any(|arg| arg == "--json") {
+    if argv.iter().any(|arg| arg.as_str() == "--json") {
         exit_with(
             "`--json` is not supported for `guards` subcommands: they edit the local registry \
              and produce no run verdict (see tools/agent-tx/README.md)"
@@ -6351,25 +6393,26 @@ fn run_guards(argv: &[String]) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // the dispatch table is the command surface
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some((cmd, rest)) = argv.split_first() else {
+    let cli_input: Vec<String> = std::env::args().skip(1).collect();
+    let Some((cmd, rest)) = cli_input.split_first() else {
         print_help();
         std::process::exit(1);
     };
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
-        if let Some(sub) = rest.first() {
-            if sub == "guards" {
-                if let Some(sub_sub) = rest.get(1) {
-                    print_guards_subcommand_help(sub_sub);
-                } else {
-                    print_guards_help();
-                }
-            } else {
-                print_subcommand_help(sub);
-            }
-        } else {
+        let Some(sub) = rest.first() else {
             print_help();
+            return;
+        };
+        if sub == "guards" {
+            let Some(sub_sub) = rest.get(1) else {
+                print_guards_help();
+                return;
+            };
+            print_guards_subcommand_help(sub_sub);
+        } else {
+            print_subcommand_help(sub);
         }
         return;
     }
@@ -6378,12 +6421,12 @@ fn main() {
         .any(|arg| arg == "--help" || arg == "-h" || arg == "help")
     {
         if cmd == "guards" {
-            if let Some(sub_sub) = rest.first() {
-                if matches!(sub_sub.as_str(), "add" | "list" | "remove" | "set-default") {
-                    print_guards_subcommand_help(sub_sub);
-                } else {
-                    print_guards_help();
-                }
+            let Some(sub_sub) = rest.first() else {
+                print_guards_help();
+                return;
+            };
+            if matches!(sub_sub.as_str(), "add" | "list" | "remove" | "set-default") {
+                print_guards_subcommand_help(sub_sub);
             } else {
                 print_guards_help();
             }
@@ -6443,20 +6486,19 @@ fn main() {
             }
         }
         "policy" => {
-            if let Err(e) = cmd_policy(&rpc, &request.guard, &passphrase, &reporter) {
+            if let Err(e) = cmd_policy(&rpc, &request.guard, &passphrase, reporter) {
                 exit_with(e);
             }
         }
         "check" => {
-            let (asset, to, amount) =
-                match (request.token.clone(), request.to.clone(), request.amount) {
-                    (Some(asset), Some(to), Some(amount)) => (asset, to, amount),
-                    _ => exit_with(
-                        "missing required argument for `check` (see `agent-tx check --help`)"
-                            .into(),
-                    ),
-                };
-            if let Err(e) = cmd_check(
+            let (Some(asset), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
+                    "missing required argument for `check` (see `agent-tx check --help`)".into(),
+                );
+            };
+            cmd_check(
                 &rpc,
                 &request.guard,
                 &asset,
@@ -6464,26 +6506,21 @@ fn main() {
                 amount,
                 &passphrase,
                 reporter,
-            ) {
-                exit_with(e);
-            }
+            );
         }
         "verify" => {
-            if let Err(e) = cmd_verify(&rpc, &request.guard, &reporter) {
+            if let Err(e) = cmd_verify(&rpc, &request.guard, reporter) {
                 exit_with(e);
             }
         }
         "preflight" => {
-            let (token, to, amount) = match (
-                request.token.clone(),
-                request.to.clone(),
-                request.amount,
-            ) {
-                (Some(token), Some(to), Some(amount)) => (token, to, amount),
-                _ => exit_with(
+            let (Some(token), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
                     "missing required argument for `preflight` (see `agent-tx preflight --help`)"
                         .into(),
-                ),
+                );
             };
             let call = Call::Transfer { token, to, amount };
             let args = request.args();
@@ -6491,31 +6528,30 @@ fn main() {
             std::process::exit(result.err().unwrap_or(0));
         }
         "transfer" => {
-            let (token, to, amount) =
-                match (request.token.clone(), request.to.clone(), request.amount) {
-                    (Some(token), Some(to), Some(amount)) => (token, to, amount),
-                    _ => exit_with(
-                        "missing required argument for `transfer` (see `agent-tx transfer --help`)"
-                            .into(),
-                    ),
-                };
+            let (Some(token), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
+                    "missing required argument for `transfer` (see `agent-tx transfer --help`)"
+                        .into(),
+                );
+            };
             let call = Call::Transfer { token, to, amount };
             let args = request.args();
             let outcome = run(&call, &args);
             std::process::exit(outcome.exit_code(args.expect_blocked));
         }
         "transfer-from" => {
-            let (token, from, to, amount) = match (
+            let (Some(token), Some(from), Some(to), Some(amount)) = (
                 request.token.clone(),
                 request.from.clone(),
                 request.to.clone(),
                 request.amount,
-            ) {
-                (Some(token), Some(from), Some(to), Some(amount)) => (token, from, to, amount),
-                _ => exit_with(
+            ) else {
+                exit_with(
                     "missing required argument for `transfer-from` (see `agent-tx transfer-from --help`)"
                         .into(),
-                ),
+                );
             };
             let call = Call::TransferFrom {
                 token,

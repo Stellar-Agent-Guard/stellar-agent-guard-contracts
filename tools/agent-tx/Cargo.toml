@@ -24,8 +24,8 @@ dirs = "5"
 getrandom = "0.2"
 
 # Issue #399: agent-tx is CI-gated (fmt/clippy/test/build) like the root crate.
-# `all = "deny"` matches the root lint posture; `pedantic` is not enabled here
-# yet because this CLI has pre-existing pedantic debt (unlike the contract's
-# enforcement path). Promote to `pedantic = "deny"` in a dedicated cleanup.
+# Issue #698: this tool signs and submits fund-moving authorizations, so it
+# keeps the same lint posture as the contract: `all` and `pedantic` are denied.
 [lints.clippy]
 all = "deny"
+pedantic = "deny"

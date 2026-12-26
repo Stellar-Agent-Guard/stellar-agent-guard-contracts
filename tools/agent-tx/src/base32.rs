@@ -1,15 +1,15 @@
-//! Base-32 (RFC 4648, no padding) and StrKey codec shared between `main.rs`
+//! Base-32 (RFC 4648, no padding) and `StrKey` codec shared between `main.rs`
 //! and `strkey.rs`.
 //!
 //! This is the single, deduplicated implementation of the hand-rolled base-32
-//! bit accumulator, the CRC16-XModem checksum, and the StrKey envelope
+//! bit accumulator, the CRC16-XModem checksum, and the `StrKey` envelope
 //! (`version || payload || crc16`, checksum appended little-endian, matching
 //! stellar-strkey). Every address-typed flag and every agent secret passes
 //! through these functions, so they are covered by the property, negative and
 //! vector tests in `crate::tests` rather than being duplicated here or in
 //! `examples/agent_pubkey.rs`.
 
-/// RFC 4648 base-32 alphabet, which is what Stellar's StrKey uses.
+/// RFC 4648 base-32 alphabet, which is what Stellar's `StrKey` uses.
 pub(crate) const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// CRC16-XModem (polynomial 0x1021, init 0x0000, no reflection).
@@ -60,17 +60,19 @@ pub(crate) fn base32_encode(data: &[u8]) -> String {
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(char::from(B32[((acc >> bits) & 0x1f) as usize]));
+            let index = usize::try_from((acc >> bits) & 0x1f).expect("5-bit index fits usize");
+            out.push(char::from(B32[index]));
         }
         acc &= (1u32 << bits) - 1;
     }
     if bits > 0 {
-        out.push(char::from(B32[((acc << (5 - bits)) & 0x1f) as usize]));
+        let index = usize::try_from((acc << (5 - bits)) & 0x1f).expect("5-bit index fits usize");
+        out.push(char::from(B32[index]));
     }
     out
 }
 
-/// Encode a StrKey: `base32_encode(version || payload || crc16_xmodem(version || payload))`.
+/// Encode a `StrKey`: `base32_encode(version || payload || crc16_xmodem(version || payload))`.
 /// The checksum is appended little-endian (low byte first), matching
 /// stellar-strkey.
 pub(crate) fn strkey_encode(version: u8, payload: &[u8]) -> String {
@@ -79,7 +81,7 @@ pub(crate) fn strkey_encode(version: u8, payload: &[u8]) -> String {
     raw.extend_from_slice(payload);
     let crc = crc16_xmodem(&raw);
     // stellar-strkey appends the checksum in little-endian byte order.
-    raw.push((crc & 0xff) as u8);
-    raw.push((crc >> 8) as u8);
+    raw.push(u8::try_from(crc & 0xff).expect("low checksum byte"));
+    raw.push(u8::try_from(crc >> 8).expect("high checksum byte"));
     base32_encode(&raw)
 }
