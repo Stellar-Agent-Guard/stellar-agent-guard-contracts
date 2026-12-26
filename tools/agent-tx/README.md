@@ -69,6 +69,43 @@ that lost a character fails with a message naming the flag, the value, and the r
 
 The leading character encodes the key *type*, never the network, so validation cannot (and does not claim to) catch a testnet contract ID used against mainnet — the `--network` preset and passphrase decide that.
 
+## Guard registry and aliases
+
+`agent-tx guards` manages a local registry at `~/.config/agent-tx/guards.json`
+(override the path with `AGENT_TX_GUARDS_PATH`).
+
+```bash
+agent-tx guards add <alias> <address> <admin> [options]
+agent-tx guards list
+agent-tx guards remove <alias>
+agent-tx guards set-default <alias>
+```
+
+Aliases are validated before any RPC verification and before `guards.json` is
+read or written, so an invalid alias leaves an existing registry unchanged.
+The rules are:
+
+- **Length:** 1 to 64 characters.
+- **Allowed characters:** the first character must be an ASCII letter or digit
+  (`A-Z`, `a-z`, `0-9`); the rest may also contain `.`, `_`, or `-`.
+- **No whitespace:** empty, whitespace-only, and aliases containing spaces or
+  control characters are rejected.
+- **No flag-like names:** aliases cannot start with `-` (for example `--prod`
+  or `-p`).
+- **Reserved names:** `default`, `help`, and `none` are reserved
+  (case-insensitive).
+- **Unique:** duplicate detection is ASCII case-insensitive, so `Prod` and
+  `prod` cannot both be registered. Lookup by `remove`, `set-default`, and the
+  registry's default guard follow the same rule, and the stored spelling is
+  kept.
+
+Valid examples: `prod`, `ops-prod_1`, `testnet.guard`. Invalid examples:
+`""`, `"   "`, `"--prod"`, `"prod guard"`, `"prod/guard"`, `"default"`, and
+any alias longer than 64 characters.
+
+The `help`, `--help`, and `-h` values remain special and print subcommand help
+instead of being registered as aliases.
+
 ## Machine-readable output (`--json`)
 
 The human-readable prose used throughout this guide is the default, so nothing
