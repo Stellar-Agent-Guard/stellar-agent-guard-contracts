@@ -294,6 +294,8 @@ code 5 and the glossary documents it — but no test ever passes a zero or negat
   inside `decide()`'s protocol arm is unreachable defensive code. SPEC §6.3 and SPEC §4
   rule 7 both list `ProtocolNotAllowed` as an outcome, but on the current parse-then-decide
   structure it cannot fire. See [finding F-2](#f-2-asset_not_allowed-and-protocol_not_allowed-are-unreachable-in-decide).
+  SPEC §11 scenario 7c expects `unknown_contract` for a contract in neither `assets` nor
+  `protocols`, matching the engine.
 - **`asset_not_allowed` (code 20) has no test and cannot have one either.** An unlisted SAC
   is parsed as `Unknown`, not `AssetTransfer`, so it is blocked with `unknown_contract`
   (pinned by `E-5`), never `asset_not_allowed`. SPEC §6.2 states the latter. See

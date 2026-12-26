@@ -276,7 +276,61 @@
       "file": "signer_rotation_boundary.json",
       "description": "Custom-account signer rotation under enforcing host auth asserts old-signer rejection, new-signer admission on heartbeat and transfer, and preserved rolling window and DMS clock across the rotation boundary.",
       "decision": "Allowed before rotation, HostSignatureTrap for old key and Allowed for new key after rotation",
-      "fallback_rationale": "Exercises rotate_agent_key and both old/new signers through the real custom-account __check_auth host path in src/integration_tests.rs (signer_rotation_custom_account_enforced_boundary_scenario). Live testnet Scenario 6 execution remains tracked under #49 and #5 with scenarios[] kept at ids 1-5 until live hashes are recorded."
+      "fallback_rationale": "Exercises rotate_agent_key and both old/new signers through the real custom-account __check_auth host path in src/integration_tests.rs (signer_rotation_custom_account_enforced_boundary_scenario). Live testnet Scenario 6 execution remains pending with scenarios[] kept at ids 1-5 until live hashes are recorded."
+    }
+  ],
+  "supporting_fixtures": [
+    {
+      "file": "auth-checked-vocabulary.json",
+      "purpose": "Canonical event topics and reason symbols exercised by auth-checked vocabulary tests."
+    },
+    {
+      "file": "malformed-scval/assets-bool-element.xdr",
+      "purpose": "Malformed policy ScVal where assets contains a boolean instead of an address."
+    },
+    {
+      "file": "malformed-scval/assets-muxed-account.xdr",
+      "purpose": "Malformed policy ScVal where assets contains an unsupported muxed account."
+    },
+    {
+      "file": "malformed-scval/manifest.json",
+      "purpose": "Manifest for minimized malformed policy ScVal fixtures and their fuzz reproductions."
+    },
+    {
+      "file": "malformed-scval/policy-field-typo.xdr",
+      "purpose": "Malformed policy ScVal with a misspelled field and a missing required field."
+    },
+    {
+      "file": "policy-config-migration.json",
+      "purpose": "Backward-compatible PolicyConfig migration input and expected result."
+    },
+    {
+      "file": "policy-config-parity.json",
+      "purpose": "Canonical policy configuration shared by schema, contract, and tooling parity tests."
+    },
+    {
+      "file": "policy-field-examples.json",
+      "purpose": "Valid and invalid examples for every public policy field."
+    },
+    {
+      "file": "policy-hash-full.json",
+      "purpose": "Complete canonical policy used to verify policy hash encodings."
+    },
+    {
+      "file": "policy-hash-vectors.json",
+      "purpose": "Named policy hash vectors consumed by Rust and agent-tx tests."
+    },
+    {
+      "file": "policy-schema-mismatch.json",
+      "purpose": "Targeted source/schema drift mutations used by policy schema tests."
+    },
+    {
+      "file": "policy-vectors.json",
+      "purpose": "Canonical policy validation vectors."
+    },
+    {
+      "file": "reason-vocabulary.json",
+      "purpose": "Historical reason vocabulary emitted by the Phase 1 testnet deployment."
     }
   ]
 }
