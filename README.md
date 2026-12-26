@@ -165,9 +165,11 @@ cd stellar-agent-guard-contracts
 cargo build --release --target wasm32v1-none
 # → Finished `release` profile [optimized] target(s) in …
 #   artifact: target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm
+cargo test                                      # 360 tests, isolated (no network)
 cargo test                                      # full suite, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+#   summed across every test binary: 360 passed; 0 failed
 #   summed across every test binary: 353 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
@@ -284,7 +286,12 @@ Tooling can validate this CLI JSON shape against the checked-in
 Config is validated **before** anything is written; invalid config fails with
 `InvalidConfig` and the policy is left unchanged (fail-closed). Verified live — the
 fixture policy installs cleanly (emits `EventPolicySet`), and an invalid active window
-(`active_until <= active_from`) is rejected with `Error(Contract, #4)`:
+(`active_until <= active_from`) is rejected with `Error(Contract, #4)`.
+This capture is from the Phase-1 deployment, which predates later `PolicyConfig` fields; a
+current build needs every field in `policy.schema.json`, as in the
+[`set_policy` example](docs/functions/set-policy.md#example):
+
+<!-- policy-json: skip: historical capture from the Phase-1 deployment, which predates later PolicyConfig fields -->
 ```bash
 # Live, testnet protocol 28, 2026-09-08: simulated against the deployed account
 # while it was DMS-frozen. The admin write is still admitted — the dead-man gate
@@ -552,7 +559,9 @@ pub fn policy(env: Env) -> Option<PolicyConfig>
 No auth. Returns the current policy, or `None` (default-deny). When submitted on-ledger, this
 read may extend the policy TTL and incur rent if it is below the threshold in [SPEC §9.5](SPEC.md#95-persistent-storage-ttl-liveness);
 simulation does not persist the extension. Verified live against the deployed contract — this is
-the real installed fixture policy:
+the real installed fixture policy, whose deployment predates later `PolicyConfig` fields:
+
+<!-- policy-json: skip: historical capture from the Phase-1 deployment, which predates later PolicyConfig fields -->
 ```bash
 # Live, testnet protocol 28, 2026-09-08: the account is DMS-frozen but the
 # policy still reads — permissionless reads are not gated by the dead-man switch.
@@ -1213,6 +1222,9 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
+360 tests (unit + integration) cover the policy decision engine — including the regression
+<!-- test-count: 351 -->
+351 tests (unit + integration) cover the policy decision engine — including the regression
 <!-- test-count: 353 -->
 353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
@@ -1220,6 +1232,11 @@ proves blocked transactions never consume the window, and dead-man-switch timeli
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo test`): **360 passed; 0 failed**, summed across every test binary. That total
+is not a hand-maintained guess — `scripts/verify-readme.sh` runs `cargo test` and
+fails if the number above drifts from reality, so adding tests means updating the
+quick-start comment and this paragraph in the same PR.
+`cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
 `cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — the `test-count` marker above is the explicit
 claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),

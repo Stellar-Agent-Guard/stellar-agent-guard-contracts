@@ -118,12 +118,15 @@ key *is* `<ADMIN_G>`.
 
 ## 5. Install the policy
 
+<!-- policy-json: valid -->
 ```bash
 stellar contract invoke \
   --id <GUARD_ID> --network testnet \
   --source-account <ADMIN_ALIAS> --send=yes -- \
   set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [], "blocked_recipients": [], "recipient_window_caps": [],
+    "protocol_calls_per_window": 0,
     "assets": ["<SAC_ID>"], "dms_grace_secs": 0, "paused": false,
     "per_tx_cap": "100", "protocols": [], "recipients": ["<RECIPIENT_G>"],
     "window_cap": "500", "window_secs": 86400 }'

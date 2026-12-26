@@ -25,6 +25,9 @@ cd stellar-agent-guard-contracts
 # CI section, and the workflow in the same PR.
 
 # 1. Dependency security and license policy
+# Install cargo-deny once, then check dependencies against deny.toml.
+cargo install --locked cargo-deny@0.22.2
+cargo deny check
 # Install cargo-deny once, then check every lockfile against deny.toml
 # (see "Dependency policy coverage" below).
 cargo install --locked cargo-deny
@@ -201,6 +204,34 @@ Do **not** declare a lower MSRV than the graph supports. Before issue #410 this
 repository declared 1.85 while `soroban-sdk` required 1.91, so a contributor's
 first `cargo build` failed on a version the README called supported.
 
+### Pinned cargo tools
+
+`--locked` pins a tool's dependencies, not the tool, so CI also names an exact
+version of each cargo tool it installs (issue #760):
+
+| Tool | Pinned in | Also stated in |
+|---|---|---|
+| `cargo-fuzz` | `CARGO_FUZZ_VERSION` in `ci.yml` and `fuzz.yml` | this file, `fuzz/README.md` |
+| `cargo-deny` | `CARGO_DENY_VERSION` in `dependency-risk.yml`, and the `cargo-deny-action` release in `ci.yml` | this file |
+| `cargo-cyclonedx` | `CARGO_CYCLONEDX_VERSION` in `release.yml` | `docs/verification.md` |
+
+To bump one:
+
+1. Read the tool's changelog and check that its `rust-version` is not newer than
+   the pinned `channel` in `rust-toolchain.toml`.
+2. Change every place in its row, in one commit for that tool alone. The cache
+   keys include the version, so they roll over by themselves.
+   `cargo test --test tool_pins` fails on an unpinned install or on two versions
+   of one tool.
+3. For `cargo-deny`, move both pins together: the action's `Dockerfile` states the
+   version it bundles (`deny_version`). Dependabot bumps only the action, so add
+   the matching `CARGO_DENY_VERSION` change to its PR. No test can see inside the
+   action's image.
+4. For `cargo-cyclonedx`, generate the SBOM with the old and the new version using
+   the command in `release.yml`, and put the diff in the PR body. Consumers parse
+   `sbom.cdx.json`, so a change in its format or component list belongs in the
+   release notes.
+
 ### Documentation site (GitBook)
 
 The published docs at
@@ -221,7 +252,7 @@ cannot submit a heartbeat; use `agent-tx` for this path. See the
 
 The bounded CI smoke run seeds valid empty and non-empty policies and fuzzes the ScVal XDR decoder plus the production §8 validation path for 60 seconds. It rejects malformed XDR, maps malformed policy values to the stable InvalidConfig error, and treats any panic as a fuzz finding.
 
-Install cargo-fuzz with cargo install cargo-fuzz --locked, then run locally:
+Install cargo-fuzz with `cargo install cargo-fuzz@0.13.2 --locked`, then run locally:
 
     cargo run --manifest-path fuzz/Cargo.toml --bin seed-policy-config
     cargo +nightly fuzz run policy_config_deserialization -- -max_total_time=600 -max_len=4096
@@ -504,7 +535,9 @@ For the full detailed walkthrough, see [`docs/contributing.md`](docs/contributin
 
 `PolicyConfig` changes must update `policy.schema.json` and its conformance test in the same
 PR. The Rust contract remains authoritative; the schema is the tooling/editor fast-feedback
-layer and must not silently diverge.
+layer and must not silently diverge. Policy JSON shown in Markdown is checked against the
+schema too; label each example as described in
+[Policy JSON examples](docs/contributing.md#policy-json-examples).
 
 1. **One commit per logical unit.** A bug fix, a feature, a doc change, a test
    change — each is its own commit. Do **not** batch unrelated fixes into one
@@ -581,6 +614,7 @@ tools/
   agent-tx/          # Sign+submit helper for the custom-account address. See agent-tx/README.md for install, usage, secret handling, and what it is for.
 tests/fixtures/      # Real testnet evidence (tx hashes, contract IDs, events)
 tests/decision_table.rs  # Drift gate: SPEC §4 ↔ decision-table.json ↔ engine
+tests/policy_docs.rs     # Labeled policy JSON in the docs ↔ policy.schema.json
 decision-table.json  # Machine-readable source of truth for the SPEC §4 table
 rust-toolchain.toml  # Pinned toolchain: reproducible WASM hashes (issue #67)
 SPEC.md              # Architecture specification (mechanism is settled)

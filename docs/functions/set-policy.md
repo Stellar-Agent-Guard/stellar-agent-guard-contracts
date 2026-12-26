@@ -78,10 +78,16 @@ in denials (issue #351; SPEC §8).
 
 ## Example
 
+<!-- policy-json: valid -->
 ```bash
-stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
+stellar contract invoke --id <GUARD_ID> \
   --network testnet --source-account guard_admin --send=yes -- set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "asset_caps": [], "blocked_recipients": [], "recipient_window_caps": [],
+    "protocol_calls_per_window": 0,
+    "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
+    "protocols": [], "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
     "asset_caps": [], "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
     "blocked_recipients": [], "dms_grace_secs": 60, "paused": false,
     "per_tx_cap": "100", "protocol_calls_per_window": 0,
@@ -97,6 +103,7 @@ Real Phase-1 policy transaction (scenarios 1–4): `6f17c5707d86754cc64f7f5adf6d
 
 ### Invalid active window
 
+<!-- policy-json: skip: fragment; the schema cannot compare active_until with active_from -->
 ```bash
 # active_until (100) <= active_from (200) → InvalidConfig
 stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
@@ -113,8 +120,17 @@ stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3
 
 ### Window cap without window secs
 
+<!-- policy-json: invalid: /window_secs -->
 ```bash
 # window_cap > 0 but window_secs == 0 → InvalidConfig
+stellar contract invoke --id <GUARD_ID> \
+  --network testnet --source-account guard_admin --send=no -- set_policy --config '{
+    "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "assets": ["<SAC_ID>"],
+    "asset_caps": [], "blocked_recipients": [], "recipient_window_caps": [],
+    "protocol_calls_per_window": 0,
+    "dms_grace_secs": 60, "paused": false, "per_tx_cap": "1000",
+    "protocols": [], "recipients": ["<RECIPIENT_G>"],
 stellar contract invoke --id CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --network testnet --source-account guard_admin --send=no -- set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,

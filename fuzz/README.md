@@ -17,7 +17,7 @@ keep the minimized input in the committed corpus.
 Install `cargo-fuzz` once (`nightly` is required by libFuzzer):
 
 ```bash
-cargo install cargo-fuzz --locked
+cargo install cargo-fuzz@0.13.2 --locked
 ```
 
 ### `check_auth_full_path`

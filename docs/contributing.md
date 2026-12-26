@@ -427,6 +427,36 @@ Run the following verification checks in order before submitting your pull reque
    after pushing.
 3. Describe the *why* in the PR body: what was broken/wrong, what the fix does, and — for enforcement changes — how it was verified (tests, and testnet evidence where applicable).
 
+## Policy JSON examples
+
+`cargo test --test policy_docs`, part of the `cargo test` step in the `ci` job,
+validates the policies shown in Markdown against
+[`policy.schema.json`](../policy.schema.json). Put a label directly above every
+fenced block that shows one, either as a `json` block or as an inline
+`--config '{...}'` argument. A block that shows a policy without a label fails.
+
+| Label | Use for |
+|---|---|
+| `<!-- policy-json: valid -->` | An example readers may copy. It must be complete: no `...`. |
+| `<!-- policy-json: invalid: TEXT -->` | An example the schema must reject. `TEXT` must appear in an error; `/window_secs` matches an error at that field. |
+| `<!-- policy-json: skip: REASON -->` | A historical capture, a fragment, or a policy only the contract can reject. |
+
+For example:
+
+````markdown
+<!-- policy-json: valid -->
+```json
+{ ...the complete policy... }
+```
+````
+
+- Write placeholders as `<NAME_ID>` for a contract, `<NAME_G>` for an account, and
+  `<AMOUNT>` or `<BALANCE>` for an amount. The test fills them in.
+- Do not edit a dated live capture to match a newer schema. Label it `skip` and
+  tell the reader what it predates.
+- `valid` means schema-valid. The contract also enforces rules the schema cannot
+  express, such as `active_until > active_from`.
+
 ## Documentation changes and GitBook sync
 
 The docs site is published by GitBook's Git Sync integration; no workflow in

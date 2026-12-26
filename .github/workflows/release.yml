@@ -25,6 +25,11 @@ on:
 permissions:
   contents: write
 
+# Exact tool version (issue #760); bump procedure: CONTRIBUTING.md, "Pinned cargo tools".
+# The published SBOM's format depends on this version.
+env:
+  CARGO_CYCLONEDX_VERSION: "0.5.10"
+
 jobs:
   # Version/tag agreement first (issue #407): cheap, and a mismatch should
   # fail before the full gate suite burns runner time.
@@ -79,7 +84,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-release-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-release-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Build contract (wasm32v1-none)
         run: cargo build --release --target wasm32v1-none
@@ -89,7 +94,7 @@ jobs:
       # the component list describes the WASM build's dependency graph rather
       # than the host build's.
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --locked
+        run: cargo install "cargo-cyclonedx@${CARGO_CYCLONEDX_VERSION}" --locked
 
       - name: Generate CycloneDX SBOM (WASM target)
         run: cargo cyclonedx --format json --describe binaries --target wasm32v1-none

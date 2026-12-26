@@ -12,6 +12,10 @@ Returns the current policy or `null` (default-deny).
 
 ### Example (live output, fixture policy):
 
+The Phase-1 deployment predates later `PolicyConfig` fields. A current build also returns
+`asset_caps`, `blocked_recipients`, `recipient_window_caps`, and `protocol_calls_per_window`.
+
+<!-- policy-json: skip: historical capture from the Phase-1 deployment, which predates later PolicyConfig fields -->
 ```json
 {
   "active_from": 0,
