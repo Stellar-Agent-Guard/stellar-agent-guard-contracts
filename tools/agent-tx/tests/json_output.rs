@@ -1268,8 +1268,7 @@ fn cli_exits_with_classified_error_on_malformed_rpc_responses() {
 fn guards_add_cli_rejects_duplicate_before_contacting_rpc() {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let reg_path = std::env::temp_dir().join(format!(
         "agent_tx_cli_dup_{}_{nanos}.json",
         std::process::id()

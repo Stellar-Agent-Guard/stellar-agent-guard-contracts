@@ -163,15 +163,14 @@ fn parse_i128(value: &Value, path: &str, errors: &mut Vec<Finding>) -> i128 {
         Value::Number(n) => n.as_i64().map(i128::from),
         _ => None,
     };
-    match parsed {
-        Some(v) => v,
-        None => {
-            errors.push(parse_error(
-                path,
-                "expected a decimal integer string (i128), e.g. \"1000\"",
-            ));
-            0
-        }
+    if let Some(v) = parsed {
+        v
+    } else {
+        errors.push(parse_error(
+            path,
+            "expected a decimal integer string (i128), e.g. \"1000\"",
+        ));
+        0
     }
 }
 
@@ -293,20 +292,19 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
         let Some(obj) = get_object(item, &base, &["contract", "fns", "paused"], &mut errors) else {
             continue;
         };
-        let contract = match obj.get("contract") {
-            Some(v) => parse_address(
+        let contract = if let Some(v) = obj.get("contract") {
+            parse_address(
                 v,
                 &format!("{base}/contract"),
                 KeyKind::Contract,
                 &mut errors,
-            ),
-            None => {
-                errors.push(parse_error(
-                    &format!("{base}/contract"),
-                    "required field is missing",
-                ));
-                String::new()
-            }
+            )
+        } else {
+            errors.push(parse_error(
+                &format!("{base}/contract"),
+                "required field is missing",
+            ));
+            String::new()
         };
         let fns = match obj.get("fns") {
             None | Some(Value::Null) => None,
@@ -351,30 +349,28 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
         let Some(obj) = get_object(item, &base, &["recipient", "cap"], &mut errors) else {
             continue;
         };
-        let recipient_address = match obj.get("recipient") {
-            Some(v) => parse_address(
+        let recipient_address = if let Some(v) = obj.get("recipient") {
+            parse_address(
                 v,
                 &format!("{base}/recipient"),
                 KeyKind::Account,
                 &mut errors,
-            ),
-            None => {
-                errors.push(parse_error(
-                    &format!("{base}/recipient"),
-                    "required field is missing",
-                ));
-                String::new()
-            }
+            )
+        } else {
+            errors.push(parse_error(
+                &format!("{base}/recipient"),
+                "required field is missing",
+            ));
+            String::new()
         };
-        let cap = match obj.get("cap") {
-            Some(v) => parse_i128(v, &format!("{base}/cap"), &mut errors),
-            None => {
-                errors.push(parse_error(
-                    &format!("{base}/cap"),
-                    "required field is missing",
-                ));
-                0
-            }
+        let cap = if let Some(v) = obj.get("cap") {
+            parse_i128(v, &format!("{base}/cap"), &mut errors)
+        } else {
+            errors.push(parse_error(
+                &format!("{base}/cap"),
+                "required field is missing",
+            ));
+            0
         };
         recipient_window_caps.push(RecipientCap {
             recipient: recipient_address,
@@ -392,25 +388,23 @@ pub(crate) fn parse_policy(doc: &Value) -> Result<Policy, Vec<Finding>> {
         else {
             continue;
         };
-        let asset_address = match obj.get("asset") {
-            Some(v) => parse_address(v, &format!("{base}/asset"), KeyKind::Contract, &mut errors),
-            None => {
-                errors.push(parse_error(
-                    &format!("{base}/asset"),
-                    "required field is missing",
-                ));
-                String::new()
-            }
+        let asset_address = if let Some(v) = obj.get("asset") {
+            parse_address(v, &format!("{base}/asset"), KeyKind::Contract, &mut errors)
+        } else {
+            errors.push(parse_error(
+                &format!("{base}/asset"),
+                "required field is missing",
+            ));
+            String::new()
         };
-        let cap = match obj.get("per_tx_cap") {
-            Some(v) => parse_i128(v, &format!("{base}/per_tx_cap"), &mut errors),
-            None => {
-                errors.push(parse_error(
-                    &format!("{base}/per_tx_cap"),
-                    "required field is missing",
-                ));
-                0
-            }
+        let cap = if let Some(v) = obj.get("per_tx_cap") {
+            parse_i128(v, &format!("{base}/per_tx_cap"), &mut errors)
+        } else {
+            errors.push(parse_error(
+                &format!("{base}/per_tx_cap"),
+                "required field is missing",
+            ));
+            0
         };
         let paused = obj
             .get("paused")

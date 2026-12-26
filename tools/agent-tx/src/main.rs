@@ -149,7 +149,11 @@ const fn guard_key_fee_floor() -> i64 {
 /// Stroops added to the declared resource fee and the total fee for the guard
 /// keys the simulation may not have priced. See the derivation above.
 const GUARD_KEY_FEE_BUMP: u32 = 100_000;
-const _: () = assert!(guard_key_fee_floor() <= i64::from(GUARD_KEY_FEE_BUMP));
+// `u32` to `i64` is lossless, but `i64::from` is not const-callable on the
+// pinned toolchain.
+#[allow(clippy::cast_lossless)]
+const GUARD_KEY_FEE_BUMP_I64: i64 = GUARD_KEY_FEE_BUMP as i64;
+const _: () = assert!(guard_key_fee_floor() <= GUARD_KEY_FEE_BUMP_I64);
 
 /// Outcome of the transaction submission process.
 #[derive(Debug, PartialEq)]
@@ -375,7 +379,11 @@ impl Rpc {
 
     /// One JSON-RPC request, bounded by the timeout, with every failure
     /// classified rather than panicking.
-    fn post(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, RpcError> {
+    fn post(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -401,8 +409,7 @@ impl Rpc {
             .set("Content-Type", "application/json")
             .send_string(&body.to_string());
         let response = match response {
-            Ok(response) => response,
-            Err(ureq::Error::Status(_, response)) => response,
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(error)) if is_io_timeout(&error) => return Err(timeout()),
             Err(ureq::Error::Transport(error)) => {
                 return Err(RpcError {
@@ -469,7 +476,7 @@ impl Rpc {
     }
 
     fn try_latest_ledger(&self) -> Result<u32, RpcError> {
-        let res = self.post("getLatestLedger", serde_json::json!({}))?;
+        let res = self.post("getLatestLedger", &serde_json::json!({}))?;
         parse_latest_ledger(&res)
     }
 
@@ -501,7 +508,7 @@ impl Rpc {
         };
         let res = self.post(
             "getLedgerEntries",
-            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
+            &serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
         )?;
         parse_account_seq(&res, account)
     }
@@ -513,23 +520,23 @@ impl Rpc {
     fn simulate(&self, envelope: &str) -> serde_json::Value {
         rpc_or_exit(self.post(
             "simulateTransaction",
-            serde_json::json!({ "transaction": envelope }),
+            &serde_json::json!({ "transaction": envelope }),
         ))
     }
 
     fn send(&self, envelope: &str) -> Result<serde_json::Value, RpcError> {
         self.post(
             "sendTransaction",
-            serde_json::json!({ "transaction": envelope }),
+            &serde_json::json!({ "transaction": envelope }),
         )
     }
 
     fn get_tx(&self, hash: &str) -> Result<serde_json::Value, RpcError> {
-        self.post("getTransaction", serde_json::json!({ "hash": hash }))
+        self.post("getTransaction", &serde_json::json!({ "hash": hash }))
     }
 
     fn inclusion_fee(&self) -> Result<Option<u32>, RpcError> {
-        let stats = self.post("getFeeStats", serde_json::json!({}))?;
+        let stats = self.post("getFeeStats", &serde_json::json!({}))?;
         Ok(parse_inclusion_fee(&stats))
     }
 }
@@ -551,7 +558,7 @@ impl PreflightRpc for Rpc {
         let key = guard_instance_key(guard);
         let res = rpc_or_exit(self.post(
             "getLedgerEntries",
-            serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
+            &serde_json::json!({ "keys": [b64_encode_xdr(&key)] }),
         ));
         let entry = res["entries"][0]["xdr"]
             .as_str()
@@ -807,7 +814,7 @@ struct Reporter {
 impl Reporter {
     /// One line of the human-readable report: stdout normally, stderr under
     /// `--json`, where stdout is reserved for the object.
-    fn line(&self, args: std::fmt::Arguments<'_>) {
+    fn line(self, args: std::fmt::Arguments<'_>) {
         if self.json {
             eprintln!("{args}");
         } else {
@@ -816,7 +823,7 @@ impl Reporter {
     }
 
     /// The run's structured object — printed once, and only under `--json`.
-    fn emit(&self, report: &RunReport) {
+    fn emit(self, report: &RunReport) {
         if self.json {
             println!("{}", report.to_json());
         }
@@ -825,7 +832,7 @@ impl Reporter {
     /// Complete a verdict with what this run actually knows: the latest ledger
     /// sequence it observed (for commands that query one) and the resolved
     /// network preset.
-    fn complete(&self, report: RunReport, ledger: Option<u32>) -> RunReport {
+    fn complete(self, report: RunReport, ledger: Option<u32>) -> RunReport {
         let report = report.with_network(self.network);
         match ledger {
             Some(ledger) => report.with_ledger(ledger),
@@ -1219,7 +1226,7 @@ enum WriteCondition {
 }
 
 impl WriteCondition {
-    fn is_written(&self, kind: CallKind) -> bool {
+    fn is_written(self, kind: CallKind) -> bool {
         match self {
             Self::Always => true,
             Self::Never => false,
@@ -1900,9 +1907,7 @@ fn run(call: &Call, args: &Args) -> RunOutcome {
     // the derivation and failure signature are documented at
     // `GUARD_KEY_FEE_BUMP`.
     data.resources.footprint = merged;
-    data.resource_fee = data
-        .resource_fee
-        .saturating_add(i64::from(GUARD_KEY_FEE_BUMP));
+    data.resource_fee = data.resource_fee.saturating_add(GUARD_KEY_FEE_BUMP_I64);
     let min_fee: u32 = sim["minResourceFee"]
         .as_str()
         .expect("minResourceFee")
@@ -2224,20 +2229,20 @@ fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), St
             "--rpc-timeout" => {
                 rpc_timeout = Some(parse_rpc_timeout(
                     &cli.value_expected("--rpc-timeout", "whole seconds e.g. 30")?,
-                )?)
+                )?);
             }
             "--help" | "-h" => {
                 print_guards_subcommand_help("add");
                 return Ok(());
             }
             "--network" => {
-                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?)
+                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?);
             }
             "--rpc-url" => {
-                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?)
+                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?);
             }
             "--network-passphrase" => {
-                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?)
+                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?);
             }
             other if other.starts_with("--") => return Err(cli.unknown(other)),
             other => positionals.push(other.to_string()),
@@ -2781,7 +2786,7 @@ mod tests {
         // The figure the documentation quotes.
         assert_eq!(GUARD_FOOTPRINT_KEYS, 5);
         assert_eq!(guard_key_fee_floor(), 22_291);
-        assert!(guard_key_fee_floor() <= i64::from(GUARD_KEY_FEE_BUMP));
+        assert!(guard_key_fee_floor() <= GUARD_KEY_FEE_BUMP_I64);
 
         // The per-key byte bound holds for the keys actually declared.
         let guard: ScAddress = VALID_GUARD.parse().unwrap();
@@ -2957,7 +2962,7 @@ mod tests {
         let rpc = Rpc::new(hung_endpoint(b""), Duration::from_millis(300));
         let started = std::time::Instant::now();
         let err = rpc
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect_err("a silent endpoint must not produce a result");
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -2979,7 +2984,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
         let rpc = Rpc::new(hung_endpoint(preamble), Duration::from_millis(300));
         let err = rpc
-            .post("simulateTransaction", serde_json::json!({}))
+            .post("simulateTransaction", &serde_json::json!({}))
             .expect_err("a truncated body must not produce a result");
         assert!(err.is_timeout(), "{err:?}");
         assert_eq!(err.method, "simulateTransaction");
@@ -2991,7 +2996,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().expect("local addr"));
         drop(listener);
         let err = Rpc::new(url, Duration::from_secs(5))
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect_err("nothing is listening");
         assert_eq!(err.kind, RpcFailureKind::Transport, "{err:?}");
         assert!(!err.is_timeout());
@@ -3001,7 +3006,7 @@ mod tests {
     fn a_responsive_endpoint_is_unaffected_by_the_timeout() {
         let mock = MockRpc::start();
         let result = Rpc::new(mock.url.clone(), Duration::from_secs(5))
-            .post("getLatestLedger", serde_json::json!({}))
+            .post("getLatestLedger", &serde_json::json!({}))
             .expect("mock answers");
         assert_eq!(result["sequence"], 1);
     }
@@ -3769,8 +3774,7 @@ mod tests {
             "/tmp/agent_tx_test_secret_{}.txt",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(12_345)
+                .map_or(12_345, |d| d.subsec_nanos())
         );
         std::fs::write(&path, format!("{VALID_SECRET}\n")).expect("write temp secret file");
 
@@ -3802,8 +3806,7 @@ mod tests {
             "/tmp/agent_tx_test_secret_prec_{}.txt",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(12_345)
+                .map_or(12_345, |d| d.subsec_nanos())
         );
         std::fs::write(&path, format!("{VALID_SECRET}\n")).expect("write temp secret file");
 
@@ -5060,8 +5063,7 @@ mod tests {
     fn temp_registry_path(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_nanos());
         std::env::temp_dir().join(format!(
             "agent_tx_reg_{name}_{}_{nanos}.json",
             std::process::id()
@@ -5485,19 +5487,19 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
             }
             "--from" => {
                 from =
-                    Some(cli.value_expected("--from", "account ID 'G...' or contract ID 'C...'")?)
+                    Some(cli.value_expected("--from", "account ID 'G...' or contract ID 'C...'")?);
             }
             "--to" => {
                 to =
                     Some(cli.value_expected(
                         "--to",
                         "recipient account ID 'G...' or contract ID 'C...'",
-                    )?)
+                    )?);
             }
             "--amount" => {
                 amount = Some(parse_amount(
                     &cli.value_expected("--amount", "integer i128")?,
-                )?)
+                )?);
             }
             "--inclusion-fee" => {
                 let raw = cli.value_expected("--inclusion-fee", "stroops as u32")?;
@@ -5525,18 +5527,18 @@ fn parse_request(cmd: &str, argv: &[String]) -> Result<Request, String> {
                     Some(cli.value_expected("--agent-secret-file", "file path or '-' for stdin")?);
             }
             "--network" => {
-                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?)
+                network = Some(cli.value_expected("--network", "testnet | futurenet | mainnet")?);
             }
             "--rpc-url" => {
-                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?)
+                rpc_url = Some(cli.value_expected("--rpc-url", "endpoint URL e.g. https://...")?);
             }
             "--network-passphrase" => {
-                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?)
+                passphrase = Some(cli.value_expected("--network-passphrase", "passphrase string")?);
             }
             "--rpc-timeout" => {
                 rpc_timeout = parse_rpc_timeout(
                     &cli.value_expected("--rpc-timeout", "whole seconds e.g. 30")?,
-                )?
+                )?;
             }
             "--expect-blocked" => expect_blocked = true,
             "--expect-reason" => {
@@ -6033,7 +6035,7 @@ fn cmd_policy(
     let policy_key = guard_data_key(guard, GuardKey::Policy);
     let res = rpc_or_exit(rpc.post(
         "getLedgerEntries",
-        serde_json::json!({ "keys": [b64_encode_xdr(&policy_key)] }),
+        &serde_json::json!({ "keys": [b64_encode_xdr(&policy_key)] }),
     ));
 
     let entries = res["entries"].as_array().ok_or("no entries in response")?;
@@ -6142,7 +6144,7 @@ fn simulate_read(rpc: &Rpc, guard: &ScAddress, function: &str) -> Result<ScVal, 
         return Err(format!("`{function}` simulation failed: {message}"));
     }
     let encoded = sim["results"]
-        .first()
+        .get(0)
         .and_then(|result| result["xdr"].as_str())
         .ok_or_else(|| format!("`{function}` simulation returned no result value"))?;
     Ok(xdr(encoded))
@@ -6166,14 +6168,14 @@ fn cmd_verify(rpc: &Rpc, guard: &ScAddress, reporter: Reporter) -> Result<(), St
 
     let res = rpc_or_exit(rpc.post(
         "getLedgerEntries",
-        serde_json::json!({ "keys": [b64_encode_xdr(&guard_instance_key(guard))] }),
+        &serde_json::json!({ "keys": [b64_encode_xdr(&guard_instance_key(guard))] }),
     ));
     let mut initialized = false;
     let mut admin: Option<String> = None;
     let mut agent_pubkey: Option<String> = None;
     let mut policy_version: Option<u32> = None;
     if let Some(encoded) = res["entries"]
-        .first()
+        .get(0)
         .and_then(|entry| entry["xdr"].as_str())
     {
         let entry: LedgerEntryData = xdr(encoded);
@@ -6321,29 +6323,26 @@ fn cmd_check(
         None,
     );
 
-    match simulation_error_message(&sim) {
-        Some(message) => {
-            // The RPC's own error code when it sent one; soroban-rpc's string
-            // errors have none, so those report the decoded reason symbol.
-            let reason = sim["error"]["code"]
-                .as_str()
-                .map_or_else(|| sim_reason(&sim), str::to_string);
-            reporter.line(format_args!("result: blocked"));
-            reporter.line(format_args!("reason: {reason}"));
-            if let Some(events) = simulation_events(&sim) {
-                if let Some(reason) = guard_diagnostic_reason(events, guard) {
-                    reporter.line(format_args!("diagnostic_reason: {reason}"));
-                }
-            }
-            if sim["error"].is_string() {
-                reporter.line(format_args!("message: {message}"));
+    if let Some(message) = simulation_error_message(&sim) {
+        // The RPC's own error code when it sent one; soroban-rpc's string
+        // errors have none, so those report the decoded reason symbol.
+        let reason = sim["error"]["code"]
+            .as_str()
+            .map_or_else(|| sim_reason(&sim), str::to_string);
+        reporter.line(format_args!("result: blocked"));
+        reporter.line(format_args!("reason: {reason}"));
+        if let Some(events) = simulation_events(&sim) {
+            if let Some(reason) = guard_diagnostic_reason(events, guard) {
+                reporter.line(format_args!("diagnostic_reason: {reason}"));
             }
         }
-        None => {
-            reporter.line(format_args!("result: allowed"));
-            if let Some(fee) = sim["minResourceFee"].as_str() {
-                reporter.line(format_args!("estimated_fee_stroops: {fee}"));
-            }
+        if sim["error"].is_string() {
+            reporter.line(format_args!("message: {message}"));
+        }
+    } else {
+        reporter.line(format_args!("result: allowed"));
+        if let Some(fee) = sim["minResourceFee"].as_str() {
+            reporter.line(format_args!("estimated_fee_stroops: {fee}"));
         }
     }
     reporter.emit(&report);
@@ -6396,8 +6395,8 @@ fn run_guards(argv: &[String]) {
 
 #[allow(clippy::too_many_lines)] // the dispatch table is the command surface
 fn main() {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let Some((cmd, rest)) = argv.split_first() else {
+    let cli_input: Vec<String> = std::env::args().skip(1).collect();
+    let Some((cmd, rest)) = cli_input.split_first() else {
         print_help();
         std::process::exit(1);
     };
@@ -6492,14 +6491,13 @@ fn main() {
             }
         }
         "check" => {
-            let (asset, to, amount) =
-                match (request.token.clone(), request.to.clone(), request.amount) {
-                    (Some(asset), Some(to), Some(amount)) => (asset, to, amount),
-                    _ => exit_with(
-                        "missing required argument for `check` (see `agent-tx check --help`)"
-                            .into(),
-                    ),
-                };
+            let (Some(asset), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
+                    "missing required argument for `check` (see `agent-tx check --help`)".into(),
+                );
+            };
             cmd_check(
                 &rpc,
                 &request.guard,
@@ -6516,16 +6514,13 @@ fn main() {
             }
         }
         "preflight" => {
-            let (token, to, amount) = match (
-                request.token.clone(),
-                request.to.clone(),
-                request.amount,
-            ) {
-                (Some(token), Some(to), Some(amount)) => (token, to, amount),
-                _ => exit_with(
+            let (Some(token), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
                     "missing required argument for `preflight` (see `agent-tx preflight --help`)"
                         .into(),
-                ),
+                );
             };
             let call = Call::Transfer { token, to, amount };
             let args = request.args();
@@ -6533,31 +6528,30 @@ fn main() {
             std::process::exit(result.err().unwrap_or(0));
         }
         "transfer" => {
-            let (token, to, amount) =
-                match (request.token.clone(), request.to.clone(), request.amount) {
-                    (Some(token), Some(to), Some(amount)) => (token, to, amount),
-                    _ => exit_with(
-                        "missing required argument for `transfer` (see `agent-tx transfer --help`)"
-                            .into(),
-                    ),
-                };
+            let (Some(token), Some(to), Some(amount)) =
+                (request.token.clone(), request.to.clone(), request.amount)
+            else {
+                exit_with(
+                    "missing required argument for `transfer` (see `agent-tx transfer --help`)"
+                        .into(),
+                );
+            };
             let call = Call::Transfer { token, to, amount };
             let args = request.args();
             let outcome = run(&call, &args);
             std::process::exit(outcome.exit_code(args.expect_blocked));
         }
         "transfer-from" => {
-            let (token, from, to, amount) = match (
+            let (Some(token), Some(from), Some(to), Some(amount)) = (
                 request.token.clone(),
                 request.from.clone(),
                 request.to.clone(),
                 request.amount,
-            ) {
-                (Some(token), Some(from), Some(to), Some(amount)) => (token, from, to, amount),
-                _ => exit_with(
+            ) else {
+                exit_with(
                     "missing required argument for `transfer-from` (see `agent-tx transfer-from --help`)"
                         .into(),
-                ),
+                );
             };
             let call = Call::TransferFrom {
                 token,
