@@ -175,6 +175,12 @@ jobs:
       - name: Check release WASM for panic/unwrap strings
         run: bash scripts/check-wasm-panic-strings.sh
 
+      # Issues #758/#762/#765: regression tests for the preflight and
+      # release-gate shell scripts (portable strings, endpoint selection,
+      # and REPRO_WORK_DIR safety).
+      - name: Shell script regression tests
+        run: bash tests/scripts/run.sh
+
       - name: Verify README claims
         run: bash scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
 
