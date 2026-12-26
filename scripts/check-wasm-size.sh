@@ -11,12 +11,42 @@
 # Usage:
 #   ./scripts/check-wasm-size.sh [--wasm PATH] [--budget PATH]
 #
+# Python dependency:
+#   Requires Python 3 to parse WASM sections. Select the interpreter with
+#   PYTHON or PYTHON3; when neither is set the script falls back to python3,
+#   then python. A missing or non-Python-3 interpreter exits 2 with a setup error.
+#
 # Exit codes: 0 = within budget, 1 = over budget, 2 = usage/setup error.
 #
 # When GITHUB_STEP_SUMMARY is set (GitHub Actions), the same numbers and section
 # table are also written to the job summary on every build, pass or fail.
 
 set -euo pipefail
+
+resolve_python() {
+    local candidate
+    if [[ -n "${PYTHON:-}" ]]; then
+        candidate="$PYTHON"
+    elif [[ -n "${PYTHON3:-}" ]]; then
+        candidate="$PYTHON3"
+    elif command -v python3 >/dev/null 2>&1; then
+        candidate="python3"
+    elif command -v python >/dev/null 2>&1; then
+        candidate="python"
+    else
+        echo "ERROR: Python 3 is required to parse WASM sections. Install python3, or set PYTHON/PYTHON3 to a Python 3 interpreter." >&2
+        return 2
+    fi
+    if ! command -v "$candidate" >/dev/null 2>&1; then
+        echo "ERROR: configured Python interpreter '$candidate' was not found. Install Python 3, or set PYTHON/PYTHON3 to a valid Python 3 command." >&2
+        return 2
+    fi
+    if ! "$candidate" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1; then
+        echo "ERROR: '$candidate' is not Python 3. Set PYTHON or PYTHON3 to a Python 3 interpreter." >&2
+        return 2
+    fi
+    printf '%s\n' "$candidate"
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WASM_PATH="${SCRIPT_DIR}/../target/wasm32v1-none/release/stellar_agent_guard_contracts.wasm"
@@ -35,7 +65,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -h|--help)
-            sed -n '2,18p' "$0"
+            sed -n '2,22p' "$0"
             exit 0
             ;;
         *)
@@ -57,10 +87,7 @@ if [[ ! -f "$BUDGET_PATH" ]]; then
     exit 2
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "ERROR: python3 is required to parse WASM sections" >&2
-    exit 2
-fi
+PYTHON_BIN="$(resolve_python)" || exit $?
 
 # The budget file may contain comments and blank lines, but exactly one
 # `bytes=<positive integer>` entry.
@@ -84,7 +111,7 @@ if [[ ! "$actual" =~ ^[0-9]+$ ]] || [[ "$actual" -le 0 ]]; then
     exit 2
 fi
 
-section_report="$(python3 - "$WASM_PATH" "$actual" "$budget" <<'PY'
+section_report="$("$PYTHON_BIN" - "$WASM_PATH" "$actual" "$budget" <<'PY'
 import sys
 from collections import defaultdict
 from pathlib import Path

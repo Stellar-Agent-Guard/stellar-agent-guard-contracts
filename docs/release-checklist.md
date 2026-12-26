@@ -65,7 +65,7 @@ this page is the human checklist around it. Release provenance is tracked by
 - [ ] [`docs/audit-pack.md`](audit-pack.md) status rows reflect what this release
       actually closed.
 - [ ] The reason-symbol vocabulary is unchanged, or any addition is documented in
-      SPEC §9.1 and [`docs/reason-glossary.md`](reason-glossary.md) as additive.
+      SPEC §9.4 and [`docs/reason-glossary.md`](reason-glossary.md) as additive.
 
 ## 4. Tag and publish
 

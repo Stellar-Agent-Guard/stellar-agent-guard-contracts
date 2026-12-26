@@ -175,11 +175,28 @@ jobs:
       - name: Check release WASM for panic/unwrap strings
         run: bash scripts/check-wasm-panic-strings.sh
 
+      # Issues #758/#762/#765: regression tests for the preflight and
+      # release-gate shell scripts (portable strings, endpoint selection,
+      # and REPRO_WORK_DIR safety).
+      - name: Shell script regression tests
+        run: bash tests/scripts/run.sh
+
       - name: Verify README claims
         run: bash scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
 
       - name: Verify documentation reachability
         run: scripts/verify-docs-reachability.sh
+
+      # Issue #725: operator documentation must never contain a literal
+      # Stellar secret seed (S...). Use a placeholder and --agent-secret-file
+      # or stdin in examples; rotate any key that was ever published.
+      - name: Guard documentation against literal Stellar secret seeds
+        run: |
+          set -euo pipefail
+          if git ls-files -z '*.md' | xargs -0 grep -En '(^|[^A-Z2-7])S[A-Z2-7]{55}([^A-Z2-7]|$)'; then
+            echo 'Documentation must not contain a literal Stellar secret seed (S...). Use a placeholder instead and rotate any key that was exposed.' >&2
+            exit 1
+          fi
 
       # Issue #744: deny-list CI check for SPEC coverage of Error variants.
       - name: SPEC coverage (deny-list)
