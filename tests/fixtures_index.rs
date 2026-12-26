@@ -1,16 +1,15 @@
-//! Keeps `tests/fixtures/index.json` and `tests/fixtures/README.md` in agreement.
+//! Keeps fixture metadata and the `tests/fixtures` filesystem in agreement.
 //!
 //! The README is the human narrative of the Phase 1 testnet evidence; the JSON
 //! index is the stable shape tooling parses instead of scraping prose. Neither
-//! file is derived from the other, so this test is the drift ratchet: every
-//! full transaction hash in the README must appear in the index, every hash in
-//! the index must appear in the README, and each truncated `deadbeef…`-style
-//! reference must resolve to an indexed hash. Any mismatch fails `cargo test`,
-//! which is the `ci` status check.
+//! file is derived from the other, so this test is the drift ratchet: hashes
+//! must agree in both directions, and every data fixture must have exactly one
+//! index entry (with no stale entries). Any mismatch fails `cargo test`, which
+//! is the `ci` status check.
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -25,6 +24,53 @@ fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
+}
+
+fn collect_fixture_files(root: &Path, directory: &Path, found: &mut BTreeSet<String>) {
+    let entries = fs::read_dir(directory)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", directory.display()));
+    for entry in entries {
+        let entry =
+            entry.unwrap_or_else(|err| panic!("cannot read fixture directory entry: {err}"));
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .unwrap_or_else(|err| panic!("cannot inspect {}: {err}", path.display()));
+        if kind.is_dir() {
+            collect_fixture_files(root, &path, found);
+        } else if kind.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "fixture path {} is outside {}: {err}",
+                        path.display(),
+                        root.display()
+                    )
+                })
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !matches!(relative.as_str(), README_FILE | INDEX_FILE | "index") {
+                found.insert(relative);
+            }
+        }
+    }
+}
+
+fn indexed_fixture_files(index: &Value) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    for key in ["deterministic_fixtures", "supporting_fixtures"] {
+        for (position, fixture) in array(index, key, INDEX_FILE).iter().enumerate() {
+            let context = format!("{INDEX_FILE} {key}[{position}]");
+            let file = text(fixture, "file", &context)
+                .unwrap_or_else(|| panic!("{context}: `file` must be a string"));
+            assert!(
+                files.insert(file.to_owned()),
+                "{context}: duplicate fixture path `{file}`"
+            );
+        }
+    }
+    files
 }
 
 fn read_fixture(name: &str) -> String {
@@ -418,5 +464,24 @@ fn index_identifiers_appear_in_the_readme() {
     assert!(
         readme.contains(INDEX_FILE),
         "{README_FILE} must link to {INDEX_FILE} so readers can find the machine-readable index"
+    );
+}
+
+#[test]
+fn fixture_index_matches_filesystem_in_both_directions() {
+    let root = fixtures_dir();
+    let mut on_disk = BTreeSet::new();
+    collect_fixture_files(&root, &root, &mut on_disk);
+    let indexed = indexed_fixture_files(&load_index());
+
+    let files_without_index_entries: Vec<&String> = on_disk.difference(&indexed).collect();
+    let index_entries_without_files: Vec<&String> = indexed.difference(&on_disk).collect();
+    assert!(
+        files_without_index_entries.is_empty() && index_entries_without_files.is_empty(),
+        "fixture index and filesystem disagree.\n\
+         Files without index entries: {files_without_index_entries:?}\n\
+         Index entries without files: {index_entries_without_files:?}\n\
+         Add each data fixture to `deterministic_fixtures` or `supporting_fixtures` in \
+         tests/fixtures/index.json, or remove the stale index entry."
     );
 }
