@@ -19,7 +19,11 @@ fi
 
 # shellcheck disable=SC2016 # backticks are literal panic text in the pattern, not command substitution
 pattern='panicked at|panic in a function that cannot unwind|assertion failed|assertion `.*` failed|called `Result::unwrap\(\)` on an `Err` value|called `Option::unwrap\(\)` on a `None` value|index out of bounds:|slice index starts at|attempt to (add|subtract|multiply|divide) with overflow|unsafe precondition(s) violated'
-matches="$(strings -a -- "$artifact" | grep -oE "$pattern" | sort -u || true)"
+# Feed the artifact through stdin instead of passing it after `--`: GNU strings
+# accepts `strings -a -- file`, but macOS/BSD strings treat `--` as a filename.
+# `strings -a < file` works identically with GNU binutils and BSD strings, and
+# also handles artifact paths that begin with a dash.
+matches="$(strings -a < "$artifact" | grep -oE "$pattern" | sort -u || true)"
 if [[ -z "$matches" ]]; then
   echo "No panic/unwrap diagnostic strings found in $artifact"
   exit 0
