@@ -23,6 +23,7 @@
   * [freeze / unfreeze](functions/freeze-unfreeze.md)
   * [admin rotation](functions/admin-rotation.md)
   * [check\_auth](functions/check-auth.md)
+  * [Policy management and read API](functions/policy-and-read-api.md)
 * [Walkthroughs](walkthroughs/)
   * [End-to-end guarded transfer](walkthroughs/guarded-transfer.md)
 * [Policy Templates](policy-templates.md)

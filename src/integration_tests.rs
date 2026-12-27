@@ -4615,7 +4615,7 @@ fn rotate_agent_key_next_heartbeat_validity_spec_5_7() {
     // Post-rotate, the new key is the only accepted signer (SPEC §7), and the
     // DMS rule #3 still gates the new key's heartbeats: fine within grace,
     // `HeartbeatExpired` once the grace elapses. Unit-level counterpart of the
-    // on-chain agent-key-rotation proof (issue #5, SPEC §11 scenario 6).
+    // on-chain agent-key-rotation proof (SPEC §11 scenario 6).
     let mut h = Harness::new();
     let old = h.agent.clone();
     let new = SigningKey::from_bytes(&[11u8; 32]);

@@ -29,6 +29,7 @@ const LIB_SOURCE: &str = "src/lib.rs";
 const TYPES_SOURCE: &str = "src/types.rs";
 const WINDOW_SOURCE: &str = "src/window.rs";
 const STORAGE_KEYS_FIXTURE: &str = "tools/agent-tx/guard-storage-keys.json";
+const FUNCTION_DOCS_DIR: &str = "docs/functions";
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -97,6 +98,38 @@ fn extract_functions(src: &str) -> Vec<String> {
         }
     }
     fns
+}
+
+fn function_name(signature: &str) -> &str {
+    signature
+        .strip_prefix("pub fn ")
+        .or_else(|| signature.strip_prefix("fn "))
+        .and_then(|signature| signature.split('(').next())
+        .unwrap_or_else(|| panic!("cannot extract function name from ABI signature `{signature}`"))
+}
+
+fn documented_function_names() -> std::collections::BTreeSet<String> {
+    let docs_path = manifest_dir().join(FUNCTION_DOCS_DIR);
+    let entries = fs::read_dir(&docs_path)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", docs_path.display()));
+    let mut names = std::collections::BTreeSet::new();
+    for entry in entries {
+        let entry =
+            entry.unwrap_or_else(|err| panic!("cannot read function documentation entry: {err}"));
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+            continue;
+        }
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+        for line in source.lines() {
+            let signature = line.trim();
+            if signature.starts_with("pub fn ") || signature.starts_with("fn __check_auth(") {
+                names.insert(function_name(signature).to_owned());
+            }
+        }
+    }
+    names
 }
 
 struct ContractType {
@@ -357,4 +390,17 @@ fn abi_snapshot_matches_committed_baseline() {
          `UPDATE_SNAPSHOTS=1 cargo test --test abi_snapshot`\n\
          and explain the breaking change (or why it is NOT breaking) in the PR body."
     );
+}
+
+#[test]
+fn every_public_abi_function_has_a_documentation_entry() {
+    let documented = documented_function_names();
+    for signature in extract_functions(&read_repo_file(LIB_SOURCE)) {
+        let name = function_name(&signature);
+        assert!(
+            documented.contains(name),
+            "public ABI function `{name}` has no signature entry in {FUNCTION_DOCS_DIR}; \
+             add its signature and behavior to the function documentation."
+        );
+    }
 }
