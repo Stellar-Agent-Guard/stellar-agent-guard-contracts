@@ -388,7 +388,7 @@ pub fn propose_admin_rotation(env: Env, new_admin: Address)  // require_auth(Adm
 pub fn confirm_admin_rotation(env: Env)                       // require_auth(pending admin)
 pub fn cancel_admin_rotation(env: Env)                        // require_auth(Admin)
 ```
-Two-step admin handover (SPEC §7.2). The current admin proposes; only the
+Two-step admin handover (SPEC §7.0). The current admin proposes; only the
 *proposed* admin can confirm — the confirmation proves the new key is live, so
 a typo'd proposal can never lock out policy management (it just sits pending
 until cancelled or overwritten). The old admin loses all authority in the same
