@@ -1030,7 +1030,7 @@ the operator's own interfaces — RPC diagnostics, Horizon, the CLI — is mappe
 
 ### 5.3 Clock basis for the grace — timestamp, not ledger sequence (issue #341)
 
-Rule #2 compares `dms_grace_secs` against `env.ledger().timestamp()`. Ledger **sequence** is the
+Rule #3 compares `dms_grace_secs` against `env.ledger().timestamp()`. Ledger **sequence** is the
 quantity the host orders by and contract code can forge neither, so this section records why the
 timestamp basis is kept, what each basis does under the failure modes that matter, and what a
 future switch would cost.
@@ -1375,8 +1375,8 @@ revision unchanged.
 
 Auth placement rule used throughout: **the authority that can change a thing is the authority
 named by the change.** Admin (classic or contract address) governs policy and freeze; the
-registered agent key (verified through the account's own `__check_auth`) may only heartbeat and
-transact within policy. No function moves funds; funds move only through the agent's own
+registered agent key (verified through the account's own `__check_auth`) may only heartbeat,
+`self_lock`, and transact within policy. No function moves funds; funds move only through the agent's own
 authorized transactions.
 
 `__check_auth` itself enforces the ordering stated in §10.2: the agent's signature is verified

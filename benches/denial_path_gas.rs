@@ -213,7 +213,7 @@ fn main() {
         )
     });
 
-    // ─── Gate 6: Self-call not allowed (only heartbeat allowed) ───
+    // ─── Gate 6: Self-call not allowed (only heartbeat and self_lock allowed) ───
     let mut ledger6 = Ledger::empty(&env);
     measure_decide(&env, "Gate 6: SelfFunctionNotAllowed (set_policy)", || {
         decide(

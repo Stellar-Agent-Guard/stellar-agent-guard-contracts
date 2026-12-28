@@ -239,7 +239,7 @@ closed) and alert.
 | `protocol_not_allowed` | Call to a contract not in `protocols`. | Do not retry. Operator allowlists the contract. |
 | `function_not_allowed` | Function not in that rule's `fns`. | Do not retry. Operator adds the function. |
 | `unknown_contract` | Call to a contract that is neither an asset nor a protocol. | Fatal; default-deny. Operator must classify it. |
-| `self_function_not_allowed` | Guard self-call other than `heartbeat`. | Programming error in the runtime. |
+| `self_function_not_allowed` | Guard self-call outside the fixed §6.1 allowlist (`heartbeat`, `self_lock`). | Programming error in the runtime. |
 | `create_contract_not_allowed` | Contract creation denied in v1. | Out of scope; do not attempt. |
 | `invalid_amount` | Amount ≤ 0. | Fix the call; never send non-positive amounts. |
 
