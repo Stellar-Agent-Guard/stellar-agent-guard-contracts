@@ -377,6 +377,22 @@ impl Rpc {
         }
     }
 
+    fn timeout_error(&self, method: &str) -> RpcError {
+        RpcError {
+            method: method.to_string(),
+            kind: RpcFailureKind::Timeout,
+            http_status: None,
+            json_rpc_code: None,
+            message: format!(
+                "no response from {} within {}s. The endpoint may be down or overloaded: \
+                 retry, raise --rpc-timeout <secs>, or pick another endpoint with \
+                 --network/--rpc-url",
+                self.url,
+                self.timeout.as_secs_f64()
+            ),
+        }
+    }
+
     /// One JSON-RPC request, bounded by the timeout, with every failure
     /// classified rather than panicking.
     fn post(
@@ -390,19 +406,7 @@ impl Rpc {
             "method": method,
             "params": params,
         });
-        let timeout = || RpcError {
-            method: method.to_string(),
-            kind: RpcFailureKind::Timeout,
-            http_status: None,
-            json_rpc_code: None,
-            message: format!(
-                "no response from {} within {}s. The endpoint may be down or overloaded: \
-                 retry, raise --rpc-timeout <secs>, or pick another endpoint with \
-                 --network/--rpc-url",
-                self.url,
-                self.timeout.as_secs_f64()
-            ),
-        };
+        let timeout = || self.timeout_error(method);
         let response = self
             .agent
             .post(&self.url)
@@ -2157,12 +2161,90 @@ fn save_registry_at(path: &std::path::Path, reg: &Registry) -> Result<(), String
         .map_err(|err| format!("failed to write guard registry '{}': {err}", path.display()))
 }
 
-fn load_registry() -> Registry {
-    load_registry_at(&registry_path()).unwrap_or_default()
+/// Why a `guards.json` file could not be loaded. A missing file is not an
+/// error — it is the first-run state, returned as an empty [`Registry`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegistryErrorKind {
+    /// The file exists but cannot be read.
+    Read,
+    /// The file is not valid JSON.
+    Parse,
+    /// The file is valid JSON but does not match the registry schema.
+    Schema,
 }
 
-fn save_registry(reg: &Registry) {
-    save_registry_at(&registry_path(), reg).expect("write registry");
+#[derive(Debug, PartialEq, Eq)]
+struct RegistryError {
+    path: PathBuf,
+    kind: RegistryErrorKind,
+    detail: String,
+}
+
+impl RegistryError {
+    fn new(path: PathBuf, kind: RegistryErrorKind, detail: impl Into<String>) -> Self {
+        Self {
+            path,
+            kind,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            RegistryErrorKind::Read => write!(
+                f,
+                "cannot read guard registry '{}': {}",
+                self.path.display(),
+                self.detail
+            ),
+            RegistryErrorKind::Parse => write!(
+                f,
+                "guard registry '{}' is not valid JSON: {}",
+                self.path.display(),
+                self.detail
+            ),
+            RegistryErrorKind::Schema => write!(
+                f,
+                "guard registry '{}' has an invalid schema: {}",
+                self.path.display(),
+                self.detail
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RegistryError {}
+
+fn load_registry() -> Result<Registry, RegistryError> {
+    let path = registry_path();
+    let content = match fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Registry::default());
+        }
+        Err(error) => {
+            return Err(RegistryError::new(
+                path,
+                RegistryErrorKind::Read,
+                error.to_string(),
+            ));
+        }
+    };
+    let value: serde_json::Value = serde_json::from_str(&content).map_err(|error| {
+        RegistryError::new(path.clone(), RegistryErrorKind::Parse, error.to_string())
+    })?;
+    serde_json::from_value::<Registry>(value)
+        .map_err(|error| RegistryError::new(path, RegistryErrorKind::Schema, error.to_string()))
+}
+
+fn save_registry(reg: &Registry) -> Result<(), String> {
+    let path = registry_path();
+    let json = serde_json::to_string_pretty(reg)
+        .map_err(|error| format!("cannot serialize guard registry: {error}"))?;
+    fs::write(&path, json)
+        .map_err(|error| format!("cannot write guard registry '{}': {error}", path.display()))
 }
 
 fn now_ts() -> u64 {
@@ -3077,7 +3159,7 @@ mod tests {
         method: &str,
     ) -> Result<serde_json::Value, RpcError> {
         let url = stub_http(status, body);
-        Rpc::new(url, Duration::from_secs(5)).post(method, serde_json::json!({}))
+        Rpc::new(url, Duration::from_secs(5)).post(method, &serde_json::json!({}))
     }
 
     #[test]
