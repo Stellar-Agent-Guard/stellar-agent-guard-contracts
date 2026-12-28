@@ -2345,8 +2345,11 @@ fn cmd_guards_add_at(cli: &mut Cli, reg_path: &std::path::Path) -> Result<(), St
     // Load and validate the local registry and reject duplicate aliases or
     // addresses before contacting the RPC endpoint (issue #706).
     let mut reg = load_registry_at(reg_path)?;
-    if reg.guards.iter().any(|g| g.alias == alias) {
-        return Err(format!("alias '{alias}' already exists"));
+    if let Some(existing) = reg.guards.iter().find(|g| aliases_equal(&g.alias, &alias)) {
+        return Err(format!(
+            "alias '{alias}' already exists as '{}' (aliases are compared case-insensitively)",
+            existing.alias
+        ));
     }
     if reg.guards.iter().any(|g| g.address == address) {
         return Err(format!(
