@@ -31,11 +31,11 @@ new, long-lived authority?**
   through `__check_auth` and is verified against the single registered `AgentPubkey`.
 - `__check_auth` already distinguishes a heartbeat self-call from every other call:
   `ParsedCall::SelfCall { fname }` is matched at `src/engine.rs:194` and only `heartbeat`
-  is permitted as a self-call.
+  (the liveness update) and `self_lock` are permitted as self-calls.
 - The registered signer is `type Signature = BytesN<64>` — **exactly one key**. Registering a
   distinct heartbeat key therefore requires multi-key support, which is v2 (#2, refined in
   [Multi-Sig Threshold Models](multi-sig-threshold-models.md)).
-- Because rule #2 is evaluated on every authorization, a heartbeat arriving **after** grace
+- Because rule #3 is evaluated on every authorization, a heartbeat arriving **after** grace
   has lapsed is rejected (`HeartbeatExpired`). Silence cannot self-revive; only the admin's
   `unfreeze()` can, and `unfreeze()` itself sets `LastHeartbeat = now`.
 

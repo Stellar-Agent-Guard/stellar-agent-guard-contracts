@@ -49,9 +49,9 @@ the admin key *at that moment*:
 
 | Observation | Gate | Reversed by |
 |---|---|---|
-| `admin_frozen: true` | Admin freeze (rule #1) | Admin `unfreeze()` |
-| `heartbeat_expired: true`, `admin_frozen: false` | Dead-man switch (rule #2) | Admin `unfreeze()` only |
-| `has_policy: false` | No policy (rule #3) | Admin `set_policy()` |
+| `admin_frozen: true` | Admin freeze (rule #2) | Admin `unfreeze()` |
+| `heartbeat_expired: true`, `admin_frozen: false` | Dead-man switch (rule #3) | Admin `unfreeze()` only |
+| `has_policy: false` | No policy (rule #1) | Admin `set_policy()` |
 | `paused: true` | Policy pause (rule #4) | Admin `resume()` / `set_policy()` |
 | `outside_active_window: true` | Active window (rule #5) | Admin `set_policy()` with a renewed window |
 | `window_remaining` at `0` | Rolling window cap (rule #7d) | Time, or admin `reset_window()` |

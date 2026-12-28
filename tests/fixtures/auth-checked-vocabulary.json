@@ -33,7 +33,8 @@
           }
         ]
       },
-      "spec_ref": "§9"
+      "spec_ref": "\u00a79",
+      "decision_table_row": "allow (row 6 / row 7)"
     },
     {
       "code": 1,
@@ -65,7 +66,8 @@
           }
         ]
       },
-      "spec_ref": "§7 (`__check_auth` step 1)"
+      "spec_ref": "\u00a77 (`__check_auth` step 1)",
+      "decision_table_row": "reserved (never emitted)"
     },
     {
       "code": 2,
@@ -97,7 +99,8 @@
           }
         ]
       },
-      "spec_ref": "§7 (initialize)"
+      "spec_ref": "\u00a77 (initialize)",
+      "decision_table_row": "admin-only (initialize)"
     },
     {
       "code": 3,
@@ -129,7 +132,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 3; §7.1"
+      "spec_ref": "\u00a74 rule 3; \u00a77.1",
+      "decision_table_row": "pre-init (__check_auth step 1)"
     },
     {
       "code": 4,
@@ -161,7 +165,8 @@
           }
         ]
       },
-      "spec_ref": "§8; §7.1"
+      "spec_ref": "\u00a78; \u00a77.1",
+      "decision_table_row": "admin-only (set_policy / rotate)"
     },
     {
       "code": 5,
@@ -193,7 +198,8 @@
           }
         ]
       },
-      "spec_ref": "§6.2; §7.1"
+      "spec_ref": "\u00a76.2; \u00a77.1",
+      "decision_table_row": "row 7"
     },
     {
       "code": 6,
@@ -225,7 +231,8 @@
           }
         ]
       },
-      "spec_ref": "§7.2"
+      "spec_ref": "\u00a77.2",
+      "decision_table_row": "admin-only (admin rotation)"
     },
     {
       "code": 10,
@@ -257,7 +264,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 1; §5"
+      "spec_ref": "\u00a74 rule 1; \u00a75",
+      "decision_table_row": "row 2"
     },
     {
       "code": 11,
@@ -289,7 +297,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 2; §5"
+      "spec_ref": "\u00a74 rule 2; \u00a75",
+      "decision_table_row": "row 3"
     },
     {
       "code": 12,
@@ -321,7 +330,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 3"
+      "spec_ref": "\u00a74 rule 3",
+      "decision_table_row": "row 1"
     },
     {
       "code": 13,
@@ -353,7 +363,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 4"
+      "spec_ref": "\u00a74 rule 4",
+      "decision_table_row": "row 4"
     },
     {
       "code": 14,
@@ -385,7 +396,8 @@
           }
         ]
       },
-      "spec_ref": "§4 rule 5"
+      "spec_ref": "\u00a74 rule 5",
+      "decision_table_row": "row 5"
     },
     {
       "code": 20,
@@ -417,7 +429,8 @@
           }
         ]
       },
-      "spec_ref": "§6.2"
+      "spec_ref": "\u00a76.2",
+      "decision_table_row": "row 7"
     },
     {
       "code": 21,
@@ -449,7 +462,8 @@
           }
         ]
       },
-      "spec_ref": "§6.2"
+      "spec_ref": "\u00a76.2",
+      "decision_table_row": "row 7"
     },
     {
       "code": 22,
@@ -481,7 +495,8 @@
           }
         ]
       },
-      "spec_ref": "§6.2"
+      "spec_ref": "\u00a76.2",
+      "decision_table_row": "row 7"
     },
     {
       "code": 23,
@@ -513,7 +528,8 @@
           }
         ]
       },
-      "spec_ref": "§3.1; §6.2"
+      "spec_ref": "\u00a73.1; \u00a76.2",
+      "decision_table_row": "row 7"
     },
     {
       "code": 24,
@@ -545,7 +561,8 @@
           }
         ]
       },
-      "spec_ref": "§6.3"
+      "spec_ref": "\u00a76.3",
+      "decision_table_row": "row 7 (unreachable defensive arm)"
     },
     {
       "code": 25,
@@ -577,7 +594,8 @@
           }
         ]
       },
-      "spec_ref": "§6.3"
+      "spec_ref": "\u00a76.3",
+      "decision_table_row": "row 7"
     },
     {
       "code": 26,
@@ -609,7 +627,8 @@
           }
         ]
       },
-      "spec_ref": "§6.4"
+      "spec_ref": "\u00a76.4",
+      "decision_table_row": "row 7"
     },
     {
       "code": 27,
@@ -641,7 +660,8 @@
           }
         ]
       },
-      "spec_ref": "§6.1; §7"
+      "spec_ref": "\u00a76.1; \u00a77",
+      "decision_table_row": "row 6"
     },
     {
       "code": 28,
@@ -673,7 +693,8 @@
           }
         ]
       },
-      "spec_ref": "§6.4; §7.1"
+      "spec_ref": "\u00a76.4; \u00a77.1",
+      "decision_table_row": "row 7"
     },
     {
       "code": 29,
@@ -705,7 +726,8 @@
           }
         ]
       },
-      "spec_ref": "§6.2"
+      "spec_ref": "\u00a76.2",
+      "decision_table_row": "row 7"
     },
     {
       "code": 30,
@@ -737,7 +759,8 @@
           }
         ]
       },
-      "spec_ref": "§6.3"
+      "spec_ref": "\u00a76.3",
+      "decision_table_row": "row 7"
     },
     {
       "code": 31,
@@ -769,7 +792,8 @@
           }
         ]
       },
-      "spec_ref": "§6.3"
+      "spec_ref": "\u00a76.3",
+      "decision_table_row": "row 7 (defensive invariant)"
     },
     {
       "code": 32,
@@ -801,7 +825,8 @@
           }
         ]
       },
-      "spec_ref": "§6.3"
+      "spec_ref": "\u00a76.3",
+      "decision_table_row": "row 7"
     },
     {
       "code": 33,
@@ -833,7 +858,8 @@
           }
         ]
       },
-      "spec_ref": "§4, §6, §7.1"
+      "spec_ref": "\u00a74, \u00a76, \u00a77.1",
+      "decision_table_row": "row 0"
     }
   ]
 }

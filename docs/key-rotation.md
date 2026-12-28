@@ -16,7 +16,7 @@ rehearsing the ceremony on testnet.
 | Admin (`Admin`, `Address`) | instance storage, set at `initialize` | two-step handover: `propose_admin_rotation` (current admin) → `confirm_admin_rotation` (pending admin); `cancel_admin_rotation` aborts | ✅ Available — see [Admin rotation ceremony](#admin-rotation-ceremony-two-step-handover) |
 
 The admin address is written by `initialize` (`src/lib.rs`) and changed only
-by the two-step handover below (SPEC §7.2,
+by the two-step handover below (SPEC §7.0,
 [function reference](functions/admin-rotation.md)). The ceremony is
 deliberately two transactions: the confirmation must be signed by the
 **incoming** admin, which proves the new key is live and makes a typo'd
@@ -214,7 +214,7 @@ When an agent machine dies or its secret is lost without suspected compromise:
 Ordering: **freeze → rotate → unfreeze.** Do not rotate first.
 
 **Rationale (freeze first — stop the bleeding before the ceremony).**
-`AdminFrozen` is decision-table gate #1 (SPEC §4): it blocks *every*
+`AdminFrozen` is decision-table gate #2 (SPEC §4): it blocks *every*
 authorization, including transfers signed with the leaked key and even that
 key's heartbeats. Rotation alone leaves a window — between suspicion and the
 rotation transaction confirming — in which the leaked key still authorizes
@@ -359,6 +359,11 @@ event), but treat the policy as hostile until re-attested:
   reversal used by the incident variant
 - [heartbeat](functions/heartbeat.md) — proving the new key through the
   real `__check_auth` path
+- `signer_rotation_custom_account_enforced_boundary_scenario`
+  (`src/integration_tests.rs`) and
+  [`tests/fixtures/signer_rotation_boundary.json`](../tests/fixtures/signer_rotation_boundary.json)
+  (indexed in [`tests/fixtures/index.json`](../tests/fixtures/index.json)) —
+  host-routed enforcing-auth integration evidence around the rotation boundary
 - [Dead-Man Switch](concepts/dead-man-switch.md) — why `unfreeze` restarts
   the clock
 - [Agent runtime loop](../examples/agent-loop.md) — heartbeat cadence and

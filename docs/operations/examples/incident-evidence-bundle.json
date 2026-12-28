@@ -42,8 +42,8 @@
     }
   ],
   "toolchain": {
-    "rustc_version": "1.91.0",
-    "stellar_cli_version": "27.1.0",
+    "rustc_version": "1.99.0",
+    "stellar_cli_version": "28.0.0",
     "agent_tx_version": "0.1.0"
   },
   "rpc_url": "https://soroban-testnet.stellar.org",
@@ -53,23 +53,30 @@
   },
   "status_snapshot": {
     "admin_frozen": false,
-    "paused": false,
+    "dms_grace_secs": 0,
     "has_policy": true,
     "heartbeat_expired": false,
     "heartbeat_expires_at": null,
+    "last_heartbeat": 1788855212,
+    "now": 1788863857,
     "outside_active_window": false,
-    "window_remaining": "450",
-    "policy_revision": 7
+    "paused": false,
+    "policy_revision": 7,
+    "window_remaining": "450"
   },
   "policy": {
     "active_from": 0,
     "active_until": 0,
     "allow_any_recipient": false,
+    "asset_caps": [],
     "assets": ["CBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"],
+    "blocked_recipients": [],
     "dms_grace_secs": 0,
     "paused": false,
     "per_tx_cap": "100",
+    "protocol_calls_per_window": 0,
     "protocols": [],
+    "recipient_window_caps": [],
     "recipients": ["GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCHF"],
     "window_cap": "500",
     "window_secs": 86400
@@ -83,9 +90,9 @@
     }
   ],
   "reproduction_steps": [
-    "stellar contract invoke --id CAAAA... --network testnet --source-account admin --send=no -- status",
-    "stellar contract invoke --id CAAAA... --network testnet --source-account admin --send=no -- policy",
-    "agent-tx preflight --guard CAAAA... --asset CBBB... --to GCCCC... --amount 1"
+    "stellar contract invoke --contract-id <GUARD_ID> --network testnet --source-account <ADMIN_ALIAS> --send=no -- status",
+    "stellar contract invoke --contract-id <GUARD_ID> --network testnet --source-account <ADMIN_ALIAS> --send=no -- policy",
+    "agent-tx check --guard <GUARD_ID> --asset <SAC_ID> --to <RECIPIENT_G> --amount 1 --network testnet"
   ],
   "operator_notes": "Synthetic example. Replace every value with the real incident's public data before sharing.",
   "redactions": ["rpc_url.query", "operator_notes.contact"]

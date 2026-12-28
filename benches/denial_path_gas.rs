@@ -17,13 +17,22 @@ use soroban_sdk::{
     vec, Address, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 use stellar_agent_guard_contracts::testutils::{
-    decide, AccountState, Decision, Ledger, PolicyConfig, ProtocolRule,
+    decide, AccountState, Decision, Ledger, PolicyConfig, ProtocolRule, MAX_RECIPIENT_ENTRIES,
 };
+use stellar_agent_guard_contracts::{AssetCap, RecipientCap};
 
 /// Build a test contract address from a byte
 fn addr(env: &Env, n: u8) -> Address {
+    tagged_addr(env, n, n)
+}
+
+/// Build a test contract address from a tag byte and an index
+fn tagged_addr(env: &Env, tag: u8, index: u8) -> Address {
     use soroban_sdk::xdr::{ContractId, Hash, ScAddress};
-    let sc = ScAddress::Contract(ContractId(Hash([n; 32])));
+    let mut hash = [0u8; 32];
+    hash[0] = tag;
+    hash[1..].fill(index);
+    let sc = ScAddress::Contract(ContractId(Hash(hash)));
     Address::try_from_val(env, &sc).unwrap()
 }
 
@@ -394,6 +403,119 @@ fn main() {
             vec![&env, transfer_ctx(&env, 1, 2, 5)],
         )
     });
+
+    // ─── Short-circuiting across policy sizes (issue #555) ───
+    // Distinguishes gate ordering (O(1) earliest denial vs O(N) latest denial /
+    // allowed) from policy list complexity across N in [1, 16, 64, 256].
+    println!();
+    println!("=== Short-Circuiting Across Policy Sizes (issue #555) ===");
+    println!("Comparing earliest denial (AdminFrozen), latest denial (WindowCapExceeded),");
+    println!("and successful evaluation (Allowed) at N = 1, 16, 64, 256 entries.");
+    println!();
+
+    for size in [1usize, 16, 64, MAX_RECIPIENT_ENTRIES] {
+        let mut assets = Vec::new(&env);
+        let mut asset_caps = Vec::new(&env);
+        let mut recipients = Vec::new(&env);
+        let mut blocked_recipients = Vec::new(&env);
+        let mut recipient_window_caps = Vec::new(&env);
+
+        for i in 0..size {
+            let idx = u8::try_from(i).expect("size <= 256 fits in u8");
+            let asset = tagged_addr(&env, 10, idx);
+            let recip = tagged_addr(&env, 11, idx);
+            let blocked = tagged_addr(&env, 12, idx);
+            assets.push_back(asset.clone());
+            asset_caps.push_back(AssetCap {
+                asset,
+                per_tx_cap: 100,
+                paused: false,
+            });
+            recipients.push_back(recip.clone());
+            blocked_recipients.push_back(blocked);
+            recipient_window_caps.push_back(RecipientCap {
+                recipient: recip,
+                cap: 100,
+            });
+        }
+
+        // Target the last asset and last recipient so full list scans occur
+        // whenever evaluation reaches classification / cap gates.
+        let last_idx = u8::try_from(size - 1).expect("size - 1 fits in u8");
+        let target_asset = tagged_addr(&env, 10, last_idx);
+        let target_recip = tagged_addr(&env, 11, last_idx);
+
+        let sized_policy = PolicyConfig {
+            per_tx_cap: 100,
+            window_secs: 86_400,
+            window_cap: 100,
+            assets,
+            protocols: Vec::new(&env),
+            recipients,
+            recipient_window_caps,
+            blocked_recipients,
+            asset_caps,
+            allow_any_recipient: false,
+            active_from: 0,
+            active_until: 0,
+            paused: false,
+            dms_grace_secs: 0,
+            protocol_calls_per_window: 0,
+        };
+
+        let mut args: Vec<Val> = Vec::new(&env);
+        args.push_back(self_addr.clone().into_val(&env));
+        args.push_back(target_recip.into_val(&env));
+        args.push_back(50_i128.into_val(&env));
+        let sized_ctx = Context::Contract(ContractContext {
+            contract: target_asset,
+            fn_name: Symbol::new(&env, "transfer"),
+            args,
+        });
+
+        let mut ledger_earliest = Ledger::empty(&env);
+        let label_earliest = std::format!("size={size:>3} earliest_denial (AdminFrozen)");
+        measure_decide(&env, &label_earliest, || {
+            decide(
+                &env,
+                &self_addr,
+                Some(&sized_policy),
+                &frozen_state,
+                &mut ledger_earliest,
+                1000,
+                vec![&env, sized_ctx.clone()],
+            )
+        });
+
+        let mut ledger_latest = Ledger::empty(&env);
+        ledger_latest.admit(900, 60);
+        let label_latest = std::format!("size={size:>3} latest_denial (WindowCapExceeded)");
+        measure_decide(&env, &label_latest, || {
+            decide(
+                &env,
+                &self_addr,
+                Some(&sized_policy),
+                &alive(),
+                &mut ledger_latest,
+                1000,
+                vec![&env, sized_ctx.clone()],
+            )
+        });
+
+        let label_allowed = std::format!("size={size:>3} successful_evaluation (Allowed)");
+        measure_decide(&env, &label_allowed, || {
+            let mut ledger_ok = Ledger::empty(&env);
+            decide(
+                &env,
+                &self_addr,
+                Some(&sized_policy),
+                &alive(),
+                &mut ledger_ok,
+                1000,
+                vec![&env, sized_ctx.clone()],
+            )
+        });
+    }
 
     println!();
     println!("=== Summary ===");

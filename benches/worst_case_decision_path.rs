@@ -90,6 +90,55 @@ fn addr(env: &Env, n: u8) -> Address {
     Address::try_from_val(env, &sc).unwrap()
 }
 
+/// Measure earliest denial, latest denial, and successful evaluation at `N = MAX_RECIPIENT_ENTRIES`.
+fn measure_short_circuit_paths(
+    env: &Env,
+    self_addr: &Address,
+    escape_off: &stellar_agent_guard_contracts::testutils::PolicyConfig,
+) -> (u64, u64, u64) {
+    let allowed_target = escape_off.recipients.last().unwrap();
+    let allowed_ctx = transfer_ctx(env, &escape_off.assets.first().unwrap(), &allowed_target, 5);
+    let frozen_state = AccountState {
+        admin_frozen: true,
+        last_heartbeat: 0,
+    };
+    let earliest_denial = measure_decide(env, |ledger| {
+        decide(
+            env,
+            self_addr,
+            Some(escape_off),
+            &frozen_state,
+            ledger,
+            1_000,
+            vec![env, allowed_ctx.clone()],
+        )
+    });
+    let latest_denial = measure_decide(env, |ledger| {
+        ledger.admit(900, 1_000);
+        decide(
+            env,
+            self_addr,
+            Some(escape_off),
+            &alive(),
+            ledger,
+            1_000,
+            vec![env, allowed_ctx.clone()],
+        )
+    });
+    let successful_eval = measure_decide(env, |ledger| {
+        decide(
+            env,
+            self_addr,
+            Some(escape_off),
+            &alive(),
+            ledger,
+            1_000,
+            vec![env, allowed_ctx.clone()],
+        )
+    });
+    (earliest_denial, latest_denial, successful_eval)
+}
+
 fn main() {
     let env = Env::default();
     env.cost_estimate().budget().reset_unlimited();
@@ -140,9 +189,15 @@ fn main() {
         )
     });
 
+    let (earliest_denial, latest_denial, successful_eval) =
+        measure_short_circuit_paths(&env, &self_addr, &escape_off);
+
     println!("lists: recipients={n} blocked_recipients={denied}");
     println!("escape_off_full_scan: {off} instructions");
     println!("escape_on: {on} instructions");
+    println!("earliest_denial (AdminFrozen, N={n}): {earliest_denial} instructions");
+    println!("latest_denial (WindowCapExceeded, N={n}): {latest_denial} instructions");
+    println!("successful_evaluation (Allowed, N={n}): {successful_eval} instructions");
     println!();
 
     println!("=== Summary ===");

@@ -60,7 +60,7 @@ Each `Context` in `auth_contexts` is classified independently by `parse_call`:
 
 ### 5. Per-kind enforcement
 
-**Asset transfers** (SAC `transfer`/`transfer_from` on allowlisted assets):
+**Asset transfers** (SAC `transfer`/`transfer_from` on allowlisted assets; `transfer_from` follows SEP-41 order `(spender, from, to, amount)` with the guard as spender):
 1. Recipient allowlist check (unless `allow_any_recipient`)
 2. Per-tx cap check
 3. Rolling window projection (existing total + amounts staged earlier in this request)
@@ -95,7 +95,7 @@ The full decision table from SPEC §4, evaluated against ledger time (which Soro
 | Key | Type | Kind | Purpose |
 |---|---|---|---|
 | `Initialized` | `bool` | instance | One-time flag for `initialize` |
-| `Admin` | `Address` | instance | Policy admin; set at `initialize`, rotated via §7.2 handover |
+| `Admin` | `Address` | instance | Policy admin; set at `initialize`, rotated via the §7.0 handover |
 | `PendingAdmin` | `Address` | instance | Proposed admin awaiting confirmation (absent = none pending) |
 | `AgentPubkey` | `BytesN<32>` | instance | Agent's Ed25519 public key |
 | `Policy` | `PolicyConfig` | persistent | Current policy (`None` = default-deny) |

@@ -1,0 +1,73 @@
+{
+  "id": "signer_rotation_boundary",
+  "issue": 580,
+  "kind": "deterministic-replay",
+  "description": "Custom-account signer rotation under enforcing host auth: pre-rotation transfer spends 30, admin rotate_agent_key emits old/new fingerprints without altering window or DMS clock, old signer fails closed on transfer and heartbeat, and new signer immediately heartbeats and spends within the preserved 70-unit window.",
+  "policy": {
+    "per_tx_cap": 80,
+    "window_secs": 86400,
+    "window_cap": 100,
+    "dms_grace_secs": 60,
+    "paused": false
+  },
+  "steps": [
+    {
+      "step": "pre_rotation_transfer",
+      "signer": "old_agent_key",
+      "action": "transfer",
+      "amount": 30,
+      "at": 1000,
+      "decision": "Allowed",
+      "window_remaining_after": 70,
+      "last_heartbeat_after": 1000
+    },
+    {
+      "step": "admin_rotate_agent_key",
+      "signer": "admin",
+      "action": "rotate_agent_key",
+      "at": 1000,
+      "event": "event_agent_rotated",
+      "window_remaining_after": 70,
+      "last_heartbeat_after": 1000,
+      "policy_revision_after": 1
+    },
+    {
+      "step": "old_signer_transfer_rejected",
+      "signer": "old_agent_key",
+      "action": "transfer",
+      "amount": 10,
+      "at": 1020,
+      "decision": "HostSignatureTrap",
+      "window_remaining_after": 70,
+      "last_heartbeat_after": 1000
+    },
+    {
+      "step": "old_signer_heartbeat_rejected",
+      "signer": "old_agent_key",
+      "action": "heartbeat",
+      "at": 1020,
+      "decision": "HostSignatureTrap",
+      "window_remaining_after": 70,
+      "last_heartbeat_after": 1000
+    },
+    {
+      "step": "new_signer_heartbeat_admitted",
+      "signer": "new_agent_key",
+      "action": "heartbeat",
+      "at": 1020,
+      "decision": "Allowed",
+      "event": "event_heartbeat",
+      "last_heartbeat_after": 1020,
+      "expires_at": 1080
+    },
+    {
+      "step": "new_signer_transfer_within_preserved_window",
+      "signer": "new_agent_key",
+      "action": "transfer",
+      "amount": 25,
+      "at": 1020,
+      "decision": "Allowed",
+      "window_remaining_after": 45
+    }
+  ]
+}

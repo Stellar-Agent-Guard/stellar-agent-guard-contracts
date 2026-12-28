@@ -26,6 +26,7 @@ pub enum Network {
 pub const DEFAULT_NETWORK: Network = Network::Testnet;
 
 impl Network {
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Testnet => "testnet",
@@ -36,6 +37,12 @@ impl Network {
 
     pub const NAMES: [&'static str; 3] = ["testnet", "futurenet", "mainnet"];
 
+    /// Parse a named network preset.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message listing the accepted names when `value` is not one of
+    /// `testnet`, `futurenet`, or `mainnet`.
     pub fn parse(value: &str) -> Result<Self, String> {
         match value.to_ascii_lowercase().as_str() {
             "testnet" => Ok(Self::Testnet),
@@ -48,6 +55,7 @@ impl Network {
         }
     }
 
+    #[must_use]
     pub const fn rpc_url(self) -> &'static str {
         match self {
             Self::Testnet => "https://soroban-testnet.stellar.org",
@@ -56,6 +64,7 @@ impl Network {
         }
     }
 
+    #[must_use]
     pub const fn passphrase(self) -> &'static str {
         match self {
             Self::Testnet => "Test SDF Network ; September 2015",
@@ -64,16 +73,33 @@ impl Network {
         }
     }
 
-    /// Which preset an `--rpc-url` points at, compared by host so a trailing
-    /// slash or `http://` cannot hide a mainnet endpoint.
+    /// Which preset an `--rpc-url` points at. Only `https://` endpoints match:
+    /// the preset pairs the URL with a real network passphrase, and plaintext
+    /// `http://` does not authenticate the endpoint. The host is compared
+    /// case-insensitively, and an explicit port is accepted only when it is
+    /// the default HTTPS port 443 (`https://soroban.stellar.org:443/` is still
+    /// mainnet; `https://soroban.stellar.org:8443/` is a custom endpoint).
     pub fn from_rpc_url(url: &str) -> Option<Self> {
-        let host = url
-            .split_once("://")
-            .map_or(url, |(_, rest)| rest)
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let (scheme, rest) = url.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host);
+        let mut host = host_port;
+        let mut port = 443u16;
+        let split = host_port.rsplit_once(':');
+        let endpoint = split.filter(|(host, _)| !host.contains(':'));
+        if let Some((candidate_host, candidate_port)) = endpoint {
+            host = candidate_host;
+            port = candidate_port.parse::<u16>().ok()?;
+        }
+        if port != 443 {
+            return None;
+        }
+        let host = host.to_ascii_lowercase();
         if host == Self::Testnet.rpc_url().trim_start_matches("https://") {
             Some(Self::Testnet)
         } else if host == Self::Futurenet.rpc_url().trim_start_matches("https://") {
@@ -111,6 +137,12 @@ pub struct Endpoint {
 
 /// Turn the three endpoint flags into one answer, kept apart from argument
 /// collection so the subcommand flags and `guards add` share one rule set.
+///
+/// # Errors
+///
+/// Returns a message when the network name is unknown, when both `--network`
+/// and `--rpc-url` are given, or when a custom `--rpc-url` lacks an explicit
+/// passphrase.
 pub fn resolve_endpoint(
     network: Option<&str>,
     rpc_url: Option<&str>,
@@ -179,6 +211,8 @@ pub fn resolve_endpoint(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::wildcard_imports)] // tests use the module's full surface
+
     use super::*;
 
     #[test]
@@ -274,10 +308,6 @@ mod tests {
             Some(Network::Mainnet)
         );
         assert_eq!(
-            Network::from_rpc_url("http://soroban.stellar.org"),
-            Some(Network::Mainnet)
-        );
-        assert_eq!(
             Network::from_rpc_url("https://rpc-futurenet.stellar.org/some/path"),
             Some(Network::Futurenet)
         );
@@ -287,6 +317,60 @@ mod tests {
         assert!(Network::Mainnet.notice().unwrap().contains("unaudited"));
         assert!(Network::Testnet.notice().is_none());
         assert!(Network::Futurenet.notice().is_none());
+    }
+
+    #[test]
+    fn preset_urls_normalise_default_ports_host_case_and_paths() {
+        // Default port, explicit 443, mixed-case scheme/host, path and query
+        // all name the same preset endpoint.
+        for url in [
+            "https://soroban-testnet.stellar.org",
+            "https://soroban-testnet.stellar.org:443",
+            "HTTPS://SOROBAN-TESTNET.STELLAR.ORG:443/soroban/rpc?x=1",
+        ] {
+            assert_eq!(Network::from_rpc_url(url), Some(Network::Testnet), "{url}");
+        }
+        for url in [
+            "https://soroban.stellar.org",
+            "https://soroban.stellar.org:443/",
+            "https://SOROBAN.STELLAR.ORG#fragment",
+        ] {
+            assert_eq!(Network::from_rpc_url(url), Some(Network::Mainnet), "{url}");
+        }
+        assert_eq!(
+            Network::from_rpc_url("https://rpc-futurenet.stellar.org:443/path"),
+            Some(Network::Futurenet)
+        );
+    }
+
+    #[test]
+    fn non_default_ports_and_plaintext_http_are_not_presets() {
+        for url in [
+            "https://soroban.stellar.org:8443",
+            "https://soroban-testnet.stellar.org:80",
+            "https://rpc-futurenet.stellar.org:444",
+            "http://soroban.stellar.org",
+            "http://soroban.stellar.org:443",
+            "http://soroban-testnet.stellar.org",
+            "http://rpc-futurenet.stellar.org/some/path",
+            "soroban.stellar.org",
+        ] {
+            assert_eq!(Network::from_rpc_url(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn plaintext_preset_host_is_not_given_a_preset_passphrase() {
+        // Without a preset match the caller must state the network identity;
+        // the tool never silently signs a mainnet payload for http://.
+        let err = resolve_endpoint(None, Some("http://soroban.stellar.org"), None).unwrap_err();
+        assert!(err.contains("--network-passphrase"), "{err}");
+
+        let explicit =
+            resolve_endpoint(None, Some("https://soroban.stellar.org:443"), None).unwrap();
+        assert_eq!(explicit.network, Some(Network::Mainnet));
+        assert_eq!(explicit.passphrase, Network::Mainnet.passphrase());
+        assert_eq!(explicit.passphrase_source, "recognized --rpc-url preset");
     }
 
     #[test]

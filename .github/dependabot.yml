@@ -5,8 +5,9 @@
 version: 2
 updates:
   - package-ecosystem: "cargo"
-    # Root manifest plus the tool/bench members (tools/agent-tx, benches)
-    # are picked up via the workspace lockfile from "/".
+    # Root crate only. tools/agent-tx, benches, and fuzz are separate
+    # Cargo projects with their own lockfiles (not workspace members),
+    # so each gets its own entry below (issue #746).
     directory: "/"
     schedule:
       interval: "weekly"
@@ -27,6 +28,94 @@ updates:
         patterns:
           - "soroban-sdk"
       # Everything else (minor + patch only) is grouped to keep PR noise low.
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "soroban-sdk"
+        update-types:
+          - "minor"
+          - "patch"
+
+
+  # Nested Cargo projects with separate lockfiles (issue #746): root
+  # updates never touch these, so without explicit entries their
+  # dependencies — including the authorization-signing tool — drift
+  # silently. Same cadence/caps/labels as root; soroban-sdk majors stay
+  # isolated for the same ABI reasons as the root entry.
+  - package-ecosystem: "cargo"
+    directory: "/tools/agent-tx"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      soroban-sdk:
+        patterns:
+          - "soroban-sdk"
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "soroban-sdk"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Nested Cargo projects with separate lockfiles (issue #746): root
+  # updates never touch these, so without explicit entries their
+  # dependencies — including the authorization-signing tool — drift
+  # silently. Same cadence/caps/labels as root; soroban-sdk majors stay
+  # isolated for the same ABI reasons as the root entry.
+  - package-ecosystem: "cargo"
+    directory: "/benches"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      soroban-sdk:
+        patterns:
+          - "soroban-sdk"
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "soroban-sdk"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Nested Cargo projects with separate lockfiles (issue #746): root
+  # updates never touch these, so without explicit entries their
+  # dependencies — including the authorization-signing tool — drift
+  # silently. Same cadence/caps/labels as root; soroban-sdk majors stay
+  # isolated for the same ABI reasons as the root entry.
+  - package-ecosystem: "cargo"
+    directory: "/fuzz"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "UTC"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      soroban-sdk:
+        patterns:
+          - "soroban-sdk"
       cargo-minor-patch:
         patterns:
           - "*"

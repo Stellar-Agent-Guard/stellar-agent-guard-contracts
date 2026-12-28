@@ -31,6 +31,9 @@ mod engine_property_tests;
 #[cfg(test)]
 mod policy_preset_tests;
 
+#[cfg(test)]
+mod malformed_scval_fixtures_tests;
+
 use engine::{cap_metrics, contains_addr, decide, effective_per_tx_cap, AccountState, Decision};
 use soroban_sdk::auth::{Context, ContractContext, CustomAccountInterface};
 use soroban_sdk::{
@@ -1191,7 +1194,7 @@ mod policy_engine_type {
             emit_agent_rotated(&env, &admin, &old_pubkey, &new_pubkey);
         }
 
-        // ── Admin rotation (two-step handover, SPEC §7.2) ───────────────────────────
+        // ── Admin rotation (two-step handover, SPEC §7.0) ───────────────────────────
 
         /// Proposes a new policy admin. The current admin stays fully authoritative
         /// until the proposal is confirmed, so a typo'd proposal locks out nothing:
@@ -1885,7 +1888,7 @@ pub use policy_engine_type::PolicyEngineClient;
 
 // ── Test utilities (exposed via `testutils` feature) ──────────────────────
 /// Test-only access to the decision engine and Soroban helpers.
-#[cfg(feature = "testutils")]
+#[cfg(any(test, feature = "testutils"))]
 #[allow(clippy::must_use_candidate, clippy::len_without_is_empty)]
 #[allow(missing_docs)] // Test-only helper re-exports are not contract API.
 pub mod testutils {

@@ -56,7 +56,7 @@ pub struct ContractContext {
 
 For SAC token calls, the arguments are at known positions:
 - `transfer(from, to, amount)` — recipient at args[1], amount at args[2]
-- `transfer_from(from, spender, to, amount)` — recipient at args[2], amount at args[3]
+- `transfer_from(spender, from, to, amount)` — the guard is the spender at args[0], the holder is args[1], recipient at args[2], amount at args[3]
 
 For other calls, the arguments are not interpretable — see [Enforcement Scope](../enforcement-scope.md).
 
@@ -78,7 +78,7 @@ For other calls, the arguments are not interpretable — see [Enforcement Scope]
 | `ProtocolNotAllowed` | 24 | Call to non-allowlisted contract |
 | `FunctionNotAllowed` | 25 | Function not in protocol's allowlist |
 | `UnknownContract` | 26 | Contract not in assets or protocols |
-| `SelfFunctionNotAllowed` | 27 | Self-call to non-heartbeat function |
+| `SelfFunctionNotAllowed` | 27 | Self-call to a function other than `heartbeat` or `self_lock` |
 | `CreateContractNotAllowed` | 28 | Contract creation denied in v1 |
 | `RecipientBlocked` | 29 | Transfer to an explicitly blocked recipient |
 | `ProtocolCallRateExceeded` | 30 | Protocol call rate limit exceeded |
@@ -174,7 +174,8 @@ reacting after submission.
 ### Surface 3 — the CLI
 
 `agent-tx preflight --secret …` is the enforced path (steps 1–3 above, no submission): it prints
-`BLOCKED (pre-broadcast, enforced simulation):`, then `broadcast: no`, and exits `1`. An admitted
+`BLOCKED (pre-broadcast, guard auth_checked):`, the error message and decoded diagnostic events, then
+`broadcast: no`, and exits `1`; `--json` reports the reason symbol itself. An admitted
 signed simulation prints `RESULT: ALLOWED (preflight only)` with the estimated fee and exits `0`;
 without `--secret` the verdict is `INDETERMINATE` and exits `2`. See
 [tools/agent-tx/README.md](../../tools/agent-tx/README.md).
@@ -204,27 +205,17 @@ availability side of that, the bound, and the telemetry signature that separates
 overspend attempt are threat-modelled in
 [SPEC §10.3](../../SPEC.md#103-availability-a-compromised-agent-key-can-grief-block-its-own-transactions-issue-424).
 
-### Two gaps in the tooling surface (documented here, not fixed)
+### A gap in the tooling surface (documented here, not fixed)
 
-Caught while writing this section against the live deployment; both are tool-side, and neither
-changes the contract-level mapping above.
+Caught while writing this section against the live deployment; it is tool-side and does not change
+the contract-level mapping above.
 
-1. **`agent-tx` looks for the reason in the wrong place.** Its block report reads
-   `error.code`, `error.message` and `error.data.events` — the JSON-RPC *error-object* shape — but
-   simulation failures come back as `result.error` (a string) with diagnostics in `result.events`
-   (Surface 1). So the live block prints `BLOCKED (pre-broadcast, enforced simulation):`
-   immediately followed by `broadcast: no`, with none of the `message:` / `diagnostic events:`
-   lines the examples in [tools/agent-tx/README.md](../../tools/agent-tx/README.md) and the
-   repository README show. The exit code (`1`) is still correct, so scripts that branch on it are
-   unaffected; only the human-readable reason is lost. Fix: treat `result.error` as the message
-   and decode `result.events` at the four sites that parse a simulation response
-   (`tools/agent-tx/src/main.rs:415`, `:692`, `:909`, `:2203`).
-2. **`agent-tx check` cannot see an enforced block.** It simulates the SAC transfer with **no
-   auth entry** (`tools/agent-tx/src/main.rs:2198`), so the host never calls the guard's
-   `__check_auth`; recorded live, it printed `result: allowed` for the same 1100-unit transfer
-   that `preflight --secret` blocked with `heartbeat_expired`. It is a fee/auth-requirement probe,
-   not a policy verdict. Use the on-chain `check`/`check_detailed` views (SPEC §7, which
-   reproduce the §6.2 decision path without auth) or `preflight --secret` for the enforced answer.
+**`agent-tx check` cannot see an enforced block.** It simulates the SAC transfer with **no
+auth entry** (`cmd_check` in `tools/agent-tx/src/main.rs`), so the host never calls the guard's
+`__check_auth`; recorded live, it printed `result: allowed` for the same 1100-unit transfer
+that `preflight --secret` blocked with `heartbeat_expired`. It is a fee/auth-requirement probe,
+not a policy verdict. Use the on-chain `check`/`check_detailed` views (SPEC §7, which
+reproduce the §6.2 decision path without auth) or `preflight --secret` for the enforced answer.
 
 ## How agent-tx drives `__check_auth`
 

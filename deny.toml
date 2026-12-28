@@ -1,4 +1,7 @@
-# cargo-deny policy for the full Cargo dependency graph.
+# cargo-deny policy for every locked Cargo dependency graph in this repository:
+# the root crate, tools/agent-tx, benches, and fuzz. They are separate cargo
+# projects, so each one needs its own cargo-deny run (see CONTRIBUTING.md,
+# "Dependency policy coverage").
 # New RustSec advisories are errors unless a maintainer explicitly accepts them.
 [advisories]
 version = 2
@@ -29,11 +32,22 @@ allow = [
   "Unicode-3.0",
   "Apache-2.0 WITH LLVM-exception",
 ]
+# Scoped to one crate each, so the license stays disallowed everywhere else.
+exceptions = [
+  # agent-tx only, through dirs -> dirs-sys. File-level copyleft, used unmodified.
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  # fuzz only: the permissive LLVM license of the bundled libFuzzer sources.
+  { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [bans]
 # Existing transitive duplicates are reported while new policy exceptions are reviewed.
 multiple-versions = "warn"
 wildcards = "deny"
+# benches and fuzz depend on the contract with `path = ".."`, which has no
+# version. This permits that for unpublished crates only; registry wildcards
+# are still denied.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

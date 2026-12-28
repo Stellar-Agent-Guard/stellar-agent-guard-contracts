@@ -28,7 +28,7 @@ missing any required field is invalid.
 | `policy_revision` | integer | `status().policy_revision` — the join key between policy generations and decisions. |
 | `tx_hashes` | array of string | Non-empty list of the incident's transaction hashes (64 lowercase hex), oldest first. Every event's `tx_hash` must appear here. |
 | `events` | array of object | The relevant contract events (see below). Empty only when the incident produced no events. |
-| `toolchain` | object | `{ "rustc_version": "1.91.0", "stellar_cli_version": "27.1.0", "agent_tx_version": "0.1.0" }`. Exact strings as reported by `--version`. |
+| `toolchain` | object | `{ "rustc_version": "1.99.0", "stellar_cli_version": "28.0.0", "agent_tx_version": "0.1.0" }`. Exact strings as reported by `--version`; current values match the pinned `rust-toolchain.toml` channel and the `stellar-cli` version used in CI. |
 
 Each `events` entry is `{ "tx_hash", "ledger", "contract_id", "topics", "data" }`, where `topics`
 is the decoded topic list in order (`topics[0]` is the `event_...` name) and `data` is the decoded
@@ -46,8 +46,8 @@ Use `null` for an absent value (for example a heartbeat's disabled `expires_at` 
 | `summary` | string | Short narrative: what was observed, not what was guessed. |
 | `rpc_url` | string | Endpoint used for reads. Strip API keys and tokens from the URL. |
 | `ledger_range` | object | `{ "start": <u32>, "end": <u32> }` covering every event ledger. Required in practice when events were gathered with a range query. |
-| `status_snapshot` | object | The `status()` read taken at assembly time (admin_frozen, paused, heartbeat_expired, window_remaining, …). |
-| `policy` | object | The full `PolicyConfig`, when the incident is about policy content. |
+| `status_snapshot` | object | The full 11-field `status()` read taken at assembly time in canonical wire order (admin_frozen, dms_grace_secs, has_policy, heartbeat_expired, heartbeat_expires_at, last_heartbeat, now, outside_active_window, paused, policy_revision, window_remaining). |
+| `policy` | object | The full 15-field `PolicyConfig`, when the incident is about policy content, in canonical wire order (including `asset_caps`, `blocked_recipients`, `protocol_calls_per_window`, and `recipient_window_caps`). |
 | `agent_fingerprint` | string | `sha256(pubkey)[0..8]` as 16 lowercase hex (the `agent_rotated` form) or the 8-hex `initialized` prefix, labelled accordingly. Prefer this over the full public key. |
 | `admin_address` | string | Admin `G...`/`C...` address at the time of the incident. Public, but keep it only if it helps the review. |
 | `attachments` | array of object | `{ "name", "sha256" }` for logs or screenshots stored elsewhere. Never inline a secret. |
