@@ -228,7 +228,7 @@ jobs:
           shellcheck --version
 
       - name: ShellCheck (scripts and shell tests)
-        run: shellcheck scripts/*.sh scripts/tests/*.sh
+        run: shellcheck scripts/*.sh scripts/tests/*.sh tests/scripts/*.sh
 
       - name: Shell script tests
         run: ./scripts/run-shell-tests.sh

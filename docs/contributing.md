@@ -39,8 +39,9 @@ scripts/verify-docs-reachability.sh
 scripts/check-enforcement-scope.sh
 
 # ShellCheck (reads the committed .shellcheckrc) + shell tests (issue #761)
-shellcheck scripts/*.sh scripts/tests/*.sh
+shellcheck scripts/*.sh scripts/tests/*.sh tests/scripts/*.sh
 ./scripts/run-shell-tests.sh
+bash tests/scripts/run.sh
 
 # tools/agent-tx is a separate cargo project: fmt, clippy, test, build
 cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check

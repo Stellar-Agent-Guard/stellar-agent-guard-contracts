@@ -70,6 +70,13 @@ EXPECTED_AGENT_PUBKEY=""
 RPC_URL=""
 NETWORK_PASSPHRASE=""
 
+# Every flag takes a value. Without this guard, `--guard` as the last argument
+# hits an unbound `$2` under `set -u` (exit 1 instead of the documented usage
+# error 2) and `--guard --admin` silently takes the next flag as its value.
+require_value() {
+    [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || die "$1 requires a value"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --guard)
@@ -83,11 +90,9 @@ while [[ $# -gt 0 ]]; do
         --agent-pubkey)
             require_value "$@"; EXPECTED_AGENT_PUBKEY="$2"; shift 2 ;;
         --rpc-url)
-            [[ $# -ge 2 ]] || die "--rpc-url requires a value"
-            RPC_URL="$2";                 shift 2 ;;
+            require_value "$@"; RPC_URL="$2"; shift 2 ;;
         --network-passphrase)
-            [[ $# -ge 2 ]] || die "--network-passphrase requires a value"
-            NETWORK_PASSPHRASE="$2";     shift 2 ;;
+            require_value "$@"; NETWORK_PASSPHRASE="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,/^set/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
             exit 0
@@ -199,6 +204,11 @@ fi
 if [[ -n "$NETWORK_PASSPHRASE" ]]; then
     VERIFY_ARGS+=(--network-passphrase "$NETWORK_PASSPHRASE")
 fi
+
+# A fixed /tmp path is shared by concurrent preflights and can be pre-created
+# by another local user; give every run its own file.
+VERIFY_STDERR="$(mktemp)"
+trap 'rm -f "$VERIFY_STDERR"' EXIT
 
 VERIFY_OUTPUT=""
 VERIFY_EXIT=0

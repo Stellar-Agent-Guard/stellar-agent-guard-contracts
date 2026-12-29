@@ -44,7 +44,7 @@ fail() {
 }
 
 run_script() {
-    (cd "$FIXTURE" && PATH="${FIXTURE}/bin:${PATH}" bash "$SCRIPT" "$@")
+    (cd "$FIXTURE" && PATH="${FIXTURE}/bin:${PATH}" bash "$SCRIPT")
 }
 
 # Sentinel outside target/: unsafe overrides must never delete it.
