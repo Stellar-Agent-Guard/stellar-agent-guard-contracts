@@ -215,13 +215,12 @@ agent-tx transfer … --amount 10
 
 Horizon: `successful: true`, ledger 4566327, created 08:13:42Z.
 
-## Planned scenarios 6-8 (pending live run - issue #49)
+## Planned scenarios 6-8 (pending live run)
 
 Scenarios 6-8 are defined in SPEC section 11 to the same evidentiary standard
 as 1-5, but their live runs have not happened yet: nothing below has a hash,
 a ledger, or a timestamp, and `index.json` stays at `schema_version: 1` with
-scenarios 1-5 until the executing PR records them. Scenario 6 absorbs issue #5
-(agent-key rotation proof); the executing PR closes #5 and #49 together.
+scenarios 1-5 until the executing PR records them.
 
 Conventions: `<GUARD>`, `<TOKEN>`, `<ADMIN>` are the canonical deployment from
 the tables above. `<PROTOCOL>` is a minimal protocol contract deployed fresh
@@ -317,7 +316,7 @@ agent-tx invoke --guard <GUARD> --contract <PROTOCOL> --fn admin_fn \
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
 agent-tx invoke --guard <GUARD> --contract <UNLISTED> --fn anything \
   --expect-blocked
-# recorded at run time: topics [event_auth_checked, blocked, protocol_not_allowed]; broadcast: no
+# recorded at run time: topics [event_auth_checked, blocked, unknown_contract]; broadcast: no
 ```
 
 ### 8. Pause gate (pending)
@@ -374,8 +373,8 @@ machine contract, and `schema_version` is what a consumer checks first.
 ### Planned extension (`schema_version: 2`, executing PR)
 
 When scenarios 6-8 land, the index grows with them and consumers must see
-`schema_version: 2`. The executing PR (which closes #49 and #5) does all of
-the following together, so the drift ratchet never passes on a half-migrated
+`schema_version: 2`. The executing PR does all of the following together, so
+the drift ratchet never passes on a half-migrated
 pair of files:
 
 - `scenarios[]` gains ids 6, 7, and 8 (dense, so `SCENARIO_COUNT` in

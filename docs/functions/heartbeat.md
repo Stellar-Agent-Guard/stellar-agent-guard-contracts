@@ -30,22 +30,26 @@ This is the precise freeze/reversal boundary: the only way to revive a frozen ac
 
 ## Example
 
-The `stellar` CLI cannot invoke `heartbeat` directly because it cannot sign Soroban auth entries whose address is a contract. Use the `agent-tx` submission helper instead:
+The `stellar` CLI cannot invoke `heartbeat` directly because it cannot sign Soroban auth entries whose address is a contract. Use the `agent-tx` submission helper instead, passing the agent secret from a file or stdin so the seed never appears on the command line:
 
 ```bash
-cd tools/agent-tx && cargo build --release
-./target/release/agent-tx heartbeat \
-  --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
-  --agent-secret SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+
+# Option 1: read the seed from a file containing only the S... seed.
+./tools/agent-tx/target/release/agent-tx heartbeat \
+  --guard <GUARD_CONTRACT_ID> \
+  --agent-secret-file /path/to/agent.secret
+
+# Option 2: read the seed from stdin without echoing it.
+read -rsp "Agent secret seed: " AGENT_SECRET; echo
+printf '%s' "$AGENT_SECRET" | ./tools/agent-tx/target/release/agent-tx heartbeat \
+  --guard <GUARD_CONTRACT_ID> \
+  --agent-secret-file -
 ```
 
-Or via the `AGENT_SECRET` environment variable:
+`--agent-secret-file <path>` reads the seed from the named file (trailing whitespace is trimmed). `--agent-secret-file -` reads it from stdin. The `AGENT_SECRET` environment variable is also supported for automation; avoid passing `--agent-secret S...` directly because the seed is visible in process listings and shell history.
 
-```bash
-AGENT_SECRET=SBRVOEN5IIWAROJVJI2OHN2IYD2H3S75UOM3UKY7RQ42JRDPH5KRHQC4 \
-  ./target/release/agent-tx heartbeat \
-  --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
-```
+> **Warning:** If you copied a secret seed that was ever published in an earlier version of this page, rotate that agent key now and treat it as compromised. Anyone who saw the seed can sign as the agent until the admin runs `rotate_agent_key` (see [Key rotation](../key-rotation.md)). Never paste a real seed into documentation, issues, or logs.
 
 ## Edge cases
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Non-custodial Soroban custom-account contract enforcing agent spend policy (per-tx/rolling caps, allowlists, pause, dead-man switch) inside __check_auth — Stellar Agent Guard."
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/aigbagbobila/stellar-agent-guard-contracts"
+repository = "https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts"
 # Minimum supported Rust version (issue #410).
 #
 # This is the *tested* floor, not an aspiration: the `msrv` job in

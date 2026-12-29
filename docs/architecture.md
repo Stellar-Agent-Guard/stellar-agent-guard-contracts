@@ -36,13 +36,14 @@ Evaluated in this order (first match wins):
 
 | # | Condition | Result |
 |---|---|---|
+| 0 | More than 64 auth contexts in one authorization | Block (`TooManyAuthContexts`) before any context is evaluated |
 | 1 | No `Policy` stored | Block (`NoPolicy`) |
 | 2 | `AdminFrozen` is set (admin `freeze` or agent `self_lock`) | Block (`AdminFrozen`) |
 | 3 | DMS enabled AND `last_heartbeat != 0` AND `now - last_heartbeat > dms_grace_secs` | Block (`HeartbeatExpired`) |
 | 4 | `paused` | Block (`Paused`) |
 | 5 | Outside `active_from`/`active_until` | Block (`OutsideActiveWindow`) |
 
-These gates apply **equally to every call** — SAC transfers, protocol calls, and even `heartbeat`.
+Rule 0 is a pre-decision bound on the authorization batch, not an account-state gate: it rejects an oversized batch before any context is parsed or staged, without pruning or writing the window. Rules 1–5 are the kind-independent account gates and apply **equally to every call** — SAC transfers, protocol calls, and even `heartbeat`.
 
 ### 4. Per-context classification
 
@@ -69,6 +70,9 @@ Each `Context` in `auth_contexts` is classified independently by `parse_call`:
 **Protocol calls** (allowlisted non-asset contracts):
 1. Contract in `protocols` list
 2. Function in rule's `fns` allowlist (if configured)
+3. Cumulative protocol-call count within `window_secs` — including earlier protocol contexts staged in the same request — is at or below `protocol_calls_per_window` (when enabled)
+
+A protocol context that exceeds the configured call-count limit is blocked with `ProtocolCallRateExceeded`. This meter counts protocol contexts only; it does not constrain arbitrary value moved by protocol internals. `protocol_calls_per_window == 0` disables the rate limit.
 
 **Everything else:** Blocked.
 
@@ -82,28 +86,36 @@ The full decision table from SPEC §4, evaluated against ledger time (which Soro
 
 | Priority | Condition | Action | Error |
 |---|---|---|---|
+| 0 | More than 64 auth contexts | Block | `TooManyAuthContexts` |
 | 1 | No policy | Block | `NoPolicy` |
 | 2 | `AdminFrozen` (admin `freeze` or agent `self_lock`) | Block | `AdminFrozen` |
 | 3 | DMS grace elapsed | Block | `HeartbeatExpired` |
 | 4 | `paused` | Block | `Paused` |
 | 5 | Outside active window | Block | `OutsideActiveWindow` |
 | 6 | Self-call to `heartbeat` / `self_lock` | Allow | — |
-| 7 | Per-context classification (§6) | Allow or Block | Various |
+| 7 | Per-context classification (§6), including protocol call count | Allow or Block | Various |
+
+Rule 0 is evaluated before any context and rejects an oversized authorization batch without pruning or staging admissions. Rules 1-5 remain kind-independent account gates. Rule 7 includes asset, recipient, protocol, function, and call-rate checks described by [SPEC §4](../SPEC.md#4-policy-semantics--decision-table) and [docs/scenario-matrix.md](scenario-matrix.md).
+
+`dms_health()` is advisory: it reports `Ok` below 80% of the configured grace, `Warn` from 80% through the grace boundary, and `Expired` once elapsed time strictly exceeds the grace (or when DMS is enabled and no heartbeat has ever been recorded). It does not grant or deny authorization. The enforcement gate is rule 3, which blocks with `HeartbeatExpired` even if no health polling has occurred; its `last_heartbeat != 0` clause also means a never-armed account can report advisory `Expired` without being blocked by rule 3. `refresh_deadman()` is a permissionless telemetry helper that can record the already-true expiry once as `AutoFrozenAt`; it never rewrites or clears that latch, and it does not reverse or weaken the freeze. See [Dead-Man Switch](concepts/dead-man-switch.md) for the advisory states and thresholds.
 
 ## Storage model
 
 | Key | Type | Kind | Purpose |
 |---|---|---|---|
 | `Initialized` | `bool` | instance | One-time flag for `initialize` |
-| `Admin` | `Address` | instance | Policy admin; set at `initialize`, rotated via §7.2 handover |
+| `Admin` | `Address` | instance | Policy admin; set at `initialize`, rotated via the §7.0 handover |
 | `PendingAdmin` | `Address` | instance | Proposed admin awaiting confirmation (absent = none pending) |
 | `AgentPubkey` | `BytesN<32>` | instance | Agent's Ed25519 public key |
+| `PolicyVersion` | `u32` | instance | Policy-model format version; set once by `initialize` |
 | `Policy` | `PolicyConfig` | persistent | Current policy (`None` = default-deny) |
 | `Window` | `WindowState` | persistent | Rolling spend ledger |
 | `LastHeartbeat` | `u64` | persistent | Unix seconds of last heartbeat (0 = never) |
 | `AdminFrozen` | `bool` | persistent | Admin-initiated freeze flag |
+| `AutoFrozenAt` | `u64` | persistent | Timestamp of the first recorded DMS expiry for telemetry |
+| `PolicyRevision` | `u64` | persistent | Monotonic revision join key for policy and telemetry events |
 
-Instance keys auto-refresh TTL on every invocation; persistent keys are extended to the maximum TTL on every write.
+This is the complete 11-variant `DataKey` layout: five instance keys and six persistent keys. See [SPEC §3](../SPEC.md#3-storage-model) for the normative storage model and [Storage rent and TTL cost model](rent-and-ttl.md) for per-key TTL and cost behavior. Instance entries share one TTL refreshed on contract invocation; persistent entries are extended to the maximum TTL on every write and refreshed when remaining TTL falls below half the maximum (SPEC §9.5).
 
 ## Enforcement-Equivalent Upgrade Policy
 

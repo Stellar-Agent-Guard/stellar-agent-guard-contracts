@@ -33,6 +33,7 @@ jobs:
       # a moving compiler and silently override the file, which is exactly the
       # drift issue #67 removes.
       - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        id: pinned-toolchain
         run: |
           set -euo pipefail
           channel="$(sed -nE 's/^channel = "(.*)"$/\1/p' rust-toolchain.toml)"
@@ -44,6 +45,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update \
             --target wasm32v1-none --component clippy --component rustfmt
           rustc --version
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -65,10 +67,19 @@ jobs:
       # graph that is not the committed one. `!cancelled()` lets every graph
       # report even when an earlier one fails; the job still fails.
       # Keep this list in sync with dependency-risk.yml and CONTRIBUTING.md.
+      #
+      # Issue #749: each step below used to carry its own hardcoded compiler
+      # (`rust-version: "1.85.0"`), which was both below the 1.91.0 MSRV and a
+      # second version declaration beside the pin. Dependency policy is judged
+      # here by the compiler that builds the rest of this job, so every input is
+      # the channel read from rust-toolchain.toml above (currently 1.99.0) —
+      # one pin, one place, same rule as the install step. The declared MSRV
+      # floor is proven separately by the `msrv` job, which reads
+      # `rust-version` from Cargo.toml; this job deliberately runs on the pin.
       - name: Dependency security and license policy (root)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -76,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: tools/agent-tx/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -84,7 +95,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: benches/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -92,7 +103,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          rust-version: "1.85.0"
+          rust-version: ${{ steps.pinned-toolchain.outputs.channel }}
           manifest-path: fuzz/Cargo.toml
           arguments: --all-features --locked --config deny.toml
 
@@ -101,6 +112,11 @@ jobs:
 
       - name: Format fuzz crate
         run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+
+      # Issue #766: tests for scripts/check-wasm-reproducible.sh. They stub
+      # cargo and rustc, so this needs no wasm toolchain and takes a second.
+      - name: Reproducibility script tests
+        run: ./scripts/tests/check-wasm-reproducible.test.sh
 
       # Guard deployable enforcement code. Test-only modules intentionally use
       # unwraps for fixture assertions; integration_tests.rs is also test-only.
@@ -116,7 +132,7 @@ jobs:
           fi
 
       - name: Clippy (all + pedantic deny, all targets/features)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       # Tee the output so the README claim audit below can reuse this run
       # instead of rerunning the whole suite (issue #753). pipefail keeps
@@ -124,7 +140,7 @@ jobs:
       - name: Unit + integration tests
         run: |
           set -o pipefail
-          cargo test 2>&1 | tee "${RUNNER_TEMP}/cargo-test-output.txt"
+          cargo test --locked 2>&1 | tee "${RUNNER_TEMP}/cargo-test-output.txt"
 
       # Issue #121: the shipped artifact is release-mode wasm, and release
       # codegen is not debug codegen — optimizations change panic paths and
@@ -133,7 +149,7 @@ jobs:
       # `overflow-checks = true`), so a release-only regression fails the
       # required `ci` status check instead of slipping through to the wasm.
       - name: Unit + integration tests (release profile)
-        run: cargo test --release
+        run: cargo test --release --locked
 
       # Issue #128: enforcement-evidence fixtures may only reference reason
       # symbols that exist in the contract vocabulary that applies to that fixture
@@ -157,10 +173,10 @@ jobs:
           echo "::error::Fixture reason vocabulary drift. Remediation: keep tests/fixtures/index.json and tests/fixtures/README.md describing the same Phase-1 run (same transaction hashes and event topics); record historical vocabulary in tests/fixtures/reason-vocabulary.json when contract_version is historical; add a new reason symbol to src/types.rs and its SPEC/docs rows. See CONTRIBUTING.md rule 6 (testnet proof plan) and SPEC §11."
 
       - name: Public API documentation
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
       - name: Contract build (wasm32v1-none)
-        run: cargo build --release --target wasm32v1-none
+        run: cargo build --release --locked --target wasm32v1-none
 
       # Issue #68: must run only after the release artifact above exists. The
       # script also writes a size table to the GitHub Actions job summary.
@@ -170,11 +186,28 @@ jobs:
       - name: Check release WASM for panic/unwrap strings
         run: bash scripts/check-wasm-panic-strings.sh
 
+      # Issues #758/#762/#765: regression tests for the preflight and
+      # release-gate shell scripts (portable strings, endpoint selection,
+      # and REPRO_WORK_DIR safety).
+      - name: Shell script regression tests
+        run: bash tests/scripts/run.sh
+
       - name: Verify README claims
         run: bash scripts/verify-readme.sh --test-output "${RUNNER_TEMP}/cargo-test-output.txt"
 
       - name: Verify documentation reachability
         run: scripts/verify-docs-reachability.sh
+
+      # Issue #725: operator documentation must never contain a literal
+      # Stellar secret seed (S...). Use a placeholder and --agent-secret-file
+      # or stdin in examples; rotate any key that was ever published.
+      - name: Guard documentation against literal Stellar secret seeds
+        run: |
+          set -euo pipefail
+          if git ls-files -z '*.md' | xargs -0 grep -En '(^|[^A-Z2-7])S[A-Z2-7]{55}([^A-Z2-7]|$)'; then
+            echo 'Documentation must not contain a literal Stellar secret seed (S...). Use a placeholder instead and rotate any key that was exposed.' >&2
+            exit 1
+          fi
 
       # Issue #744: deny-list CI check for SPEC coverage of Error variants.
       - name: SPEC coverage (deny-list)
@@ -195,16 +228,16 @@ jobs:
         run: cargo fmt --manifest-path tools/agent-tx/Cargo.toml --check
 
       - name: Agent submission tool clippy (tools/agent-tx)
-        run: cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets --locked -- -D warnings
 
       # agent-tx is a separate cargo project, so the root `cargo test` never
       # runs its suite. It must run here: it holds the check that agent-tx's
       # footprint keys still match the contract's `DataKey` encoding (#383).
       - name: Agent submission tool tests (tools/agent-tx)
-        run: cargo test --manifest-path tools/agent-tx/Cargo.toml
+        run: cargo test --manifest-path tools/agent-tx/Cargo.toml --locked
 
       - name: Agent submission tool build (tools/agent-tx)
-        run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+        run: cargo build --release --manifest-path tools/agent-tx/Cargo.toml --locked
 
       # benches/ is a separate cargo project (its own Cargo.toml and
       # Cargo.lock), so none of the gates above see it and benchmark code
@@ -216,10 +249,10 @@ jobs:
         run: cargo fmt --manifest-path benches/Cargo.toml --check
 
       - name: Benchmarks clippy (benches)
-        run: cargo clippy --manifest-path benches/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path benches/Cargo.toml --all-targets --locked -- -D warnings
 
       - name: Benchmarks compile and test (benches)
-        run: cargo test --manifest-path benches/Cargo.toml
+        run: cargo test --manifest-path benches/Cargo.toml --locked
 
       # Nightly is pinned by date so the fuzz smoke is reproducible; the policy
       # is documented in rust-toolchain.toml. Keep this date in sync with
@@ -234,8 +267,11 @@ jobs:
         run: cargo install cargo-fuzz --locked
 
       - name: Seed valid PolicyConfig corpus
-        run: cargo +${{ steps.nightly.outputs.name }} run --manifest-path fuzz/Cargo.toml --bin seed-policy-config
+        run: cargo +${{ steps.nightly.outputs.name }} run --manifest-path fuzz/Cargo.toml --bin seed-policy-config --locked
 
+      # cargo-fuzz exposes no `--locked` flag, so the lockfile is enforced by
+      # the `--locked` seed step above; `cargo fuzz run` then builds the fuzz
+      # crate from fuzz/Cargo.lock.
       - name: Fuzz PolicyConfig decoding and validation
         run: cargo +${{ steps.nightly.outputs.name }} fuzz run policy_config_deserialization -- -max_total_time=60 -max_len=4096
 
@@ -300,13 +336,13 @@ jobs:
           key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('Cargo.lock') }}
 
       - name: Clippy on the MSRV (all + pedantic deny, all targets/features)
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Unit + integration tests on the MSRV
-        run: cargo test
+        run: cargo test --locked
 
       - name: Contract build on the MSRV (wasm32v1-none)
-        run: cargo build --release --target wasm32v1-none
+        run: cargo build --release --locked --target wasm32v1-none
 
   # Issue #67: the released artifact ships with a SHA-256 that downstream
   # bytecode verification pins, so "two clean builds of this commit agree"

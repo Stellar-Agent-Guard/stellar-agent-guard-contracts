@@ -1,6 +1,6 @@
 # admin rotation (`propose` / `confirm` / `cancel`)
 
-Two-step handover of the policy admin to a new address (SPEC §7.2).
+Two-step handover of the policy admin to a new address (SPEC §7.0).
 
 ## Why two steps
 
@@ -159,4 +159,4 @@ stellar contract invoke --id GUARD_CONTRACT_ID \
 ## See also
 
 - [Key rotation ceremony](../key-rotation.md) — the operator runbook for both keys
-- SPEC §7.2 (two-step rationale), §9 (event vocabulary)
+- SPEC §7.0 (canonical ABI rows), §6.6 (rotation error placement), §9 (event vocabulary)

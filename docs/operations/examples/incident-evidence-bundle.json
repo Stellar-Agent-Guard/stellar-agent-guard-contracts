@@ -43,7 +43,7 @@
   ],
   "toolchain": {
     "rustc_version": "1.99.0",
-    "stellar_cli_version": "30.0.1",
+    "stellar_cli_version": "28.0.0",
     "agent_tx_version": "0.1.0"
   },
   "rpc_url": "https://soroban-testnet.stellar.org",
