@@ -168,7 +168,7 @@ cargo build --release --target wasm32v1-none
 cargo test                                      # full suite, isolated (no network)
 # → one `test result:` line per test binary, each of the form
 #   test result: ok. <N> passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-#   summed across every test binary: 351 passed; 0 failed
+#   summed across every test binary: 353 passed; 0 failed
 
 # Read live state from the Phase-1 testnet deployment (no auth, simulation only).
 # Live, testnet protocol 28, 2026-09-08: the fixture account was DMS-frozen
@@ -388,7 +388,7 @@ pub fn propose_admin_rotation(env: Env, new_admin: Address)  // require_auth(Adm
 pub fn confirm_admin_rotation(env: Env)                       // require_auth(pending admin)
 pub fn cancel_admin_rotation(env: Env)                        // require_auth(Admin)
 ```
-Two-step admin handover (SPEC §7.2). The current admin proposes; only the
+Two-step admin handover (SPEC §7.0). The current admin proposes; only the
 *proposed* admin can confirm — the confirmation proves the new key is live, so
 a typo'd proposal can never lock out policy management (it just sits pending
 until cancelled or overwritten). The old admin loses all authority in the same
@@ -403,7 +403,8 @@ write that installs the new one; policy, window, heartbeat, freeze state, and
 ```rust
 pub fn heartbeat(env: Env)
 ```
-The only self-call the policy allows. A valid caller is the **registered agent key and
+One of the two self-calls the policy allows (`heartbeat` and `self_lock`); only
+`heartbeat` records liveness. A valid caller is the **registered agent key and
 nothing else**: `heartbeat` does `require_auth` on the contract itself, so it routes
 through `__check_auth`, which verifies the agent's Ed25519 signature over the auth
 payload. It records `LastHeartbeat = now` and emits `EventHeartbeat`. A heartbeat arriving
@@ -415,10 +416,10 @@ it — only an admin `set_policy` with a renewed window restores the account.
 The `stellar` CLI cannot invoke it, because it cannot sign Soroban auth entries whose
 address is a contract. Use the repo's submission helper instead:
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx heartbeat \
+./tools/agent-tx/target/release/agent-tx heartbeat \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7
 ```
 
@@ -438,10 +439,10 @@ policy denial prints the `auth_checked` diagnostic reason. The estimate is
 guarantee of the eventual inclusion fee.
 
 ```bash
-cd tools/agent-tx && cargo build --release
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 # Read without echo so the secret is not saved in shell history.
 read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
-./target/release/agent-tx preflight \
+./tools/agent-tx/target/release/agent-tx preflight \
   --guard CAYJZT4XH5SWDXNR7MZJCCUBIDAT2KZDDUTZ7OZQEMKCPJGD4P3X4CU7 \
   --asset CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7 \
   --to GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX \
@@ -792,8 +793,8 @@ When submitting transactions via `agent-tx` (run `agent-tx --help` for usage and
   `rustup toolchain install` once, or just run a `cargo` command and let rustup
   install it. Confirm with `rustc --version` (issue #67, see
   [Reproducible builds](#reproducible-builds)).
-- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 27.1.0) for deployment
-  and admin invocations
+- **Soroban CLI** (`stellar` / `stellar-cli` 22+ — verified against 28.0.0, the version
+  pinned in `.github/workflows/host-watch.yml`) for deployment and admin invocations
 - **Network access** to a Soroban RPC endpoint for anything on-chain
 
 | Network | Endpoint |
@@ -850,7 +851,7 @@ cargo build --release --target wasm32v1-none
 # submission helper (agent-tx: signs auth entries for the guard address; the
 # stellar CLI cannot — see "heartbeat" above)
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
-# → target/release/agent-tx
+# → tools/agent-tx/target/release/agent-tx
 ```
 
 Both builds are covered by the full local gate; the complete list of commands CI
@@ -902,10 +903,26 @@ Run exactly the same check locally:
 ```bash
 ./scripts/check-wasm-reproducible.sh
 # toolchain: rustc 1.99.0 …
+# cargo:     cargo 1.99.0 …
+# target:    wasm32v1-none
+# commit:    3f1c9ab
+# tree:      clean
 # build A: 3f1c…
 # build B: 3f1c…
 # OK: both builds produced 3f1c…
+# summary: commit=3f1c9ab… tree=clean sha256=3f1c… tied_to_commit=true status=reproducible
 ```
+
+The script first checks `git status --porcelain` and exits 3 on a dirty tree: a
+hash is evidence only when it is tied to a commit, so an uncommitted change
+must be committed or stashed before the result can be compared with a release.
+`--allow-dirty` runs the check anyway and reports `tree=dirty` with
+`tied_to_commit=false` — useful while iterating, never as provenance.
+
+The script creates a unique `target/repro-check.XXXXXX` directory and removes it
+on exit. `REPRO_WORK_DIR` may override that directory only with a path strictly
+inside the repository's `target/` directory; paths containing `..`, `target/`
+itself, and paths that traverse symlinks are rejected before any cleanup runs.
 
 Two honest caveats:
 
@@ -1031,10 +1048,13 @@ On-chain state, keyed per the `DataKey` enum in `src/types.rs` (SPEC §3):
 | `Admin` | `Address` | instance | policy admin; set at `initialize`, rotated via propose/confirm |
 | `PendingAdmin` | `Address` | instance | proposed admin awaiting confirmation (absent = none pending) |
 | `AgentPubkey` | `BytesN<32>` | instance | the registered agent's Ed25519 public key |
+| `PolicyVersion` | `u32` | instance | policy-model format version recorded by `initialize`; read via `policy_version()` |
 | `Policy` | `PolicyConfig` | persistent | current policy (`None` = default-deny) |
 | `Window` | `WindowState` | persistent | rolling spend ledger (`total` + chronological `entries`) |
 | `LastHeartbeat` | `u64` | persistent | unix seconds of the last agent heartbeat (`0` = never) |
 | `AdminFrozen` | `bool` | persistent | admin-initiated freeze flag |
+| `AutoFrozenAt` | `u64` | persistent | first ledger timestamp at which DMS expiry was explicitly recorded (`0` = not recorded) |
+| `PolicyRevision` | `u64` | persistent | monotonic policy/operational revision join key used by policy and telemetry events |
 
 Instance keys auto-refresh TTL on every invocation; persistent keys are extended to the
 maximum TTL on writes and refreshed to maximum when a read finds less than half the maximum
@@ -1201,14 +1221,14 @@ Status legend: ✅ completed; 🚧 in progress; 🔲 not started/open. A “v2, 
 
 ## Testing & CI
 
-<!-- test-count: 351 -->
-351 tests (unit + integration) cover the policy decision engine — including the regression
+<!-- test-count: 353 -->
+353 tests (unit + integration) cover the policy decision engine — including the regression
 for the rolling-window prune underflow at low timestamps, the per-tx-cap arithmetic that
 proves blocked transactions never consume the window, and dead-man-switch timeline edge
 cases — plus `__check_auth` Ed25519 signature verification and the full enforcement
 scenario matrix (SPEC §11). Verified green locally on the pinned `1.99.0` toolchain
 (`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-`cargo test`): **351 passed; 0 failed**, summed across every test binary. That total
+`cargo test`): **353 passed; 0 failed**, summed across every test binary. That total
 is not a hand-maintained guess — the `test-count` marker above is the explicit
 claim `scripts/verify-readme.sh` parses (exactly one marker, no prose scraping),
 and it fails if the marker drifts from the summed `passed` counts, so adding
@@ -1229,6 +1249,7 @@ cargo test
 cargo test --release                                         # same suite under [profile.release] (issue #121)
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 cargo build --release --target wasm32v1-none
+bash tests/scripts/run.sh                                    # shell-script regression tests
 scripts/verify-readme.sh
 scripts/verify-docs-reachability.sh
 # tools/agent-tx is a separate cargo project — CI gates it explicitly too
@@ -1252,7 +1273,7 @@ roughly two minutes of dependency compilation once (issue #121).
 Every push runs these gates on GitHub Actions (`.github/workflows/ci.yml`, job `ci`):
 dependency policy (root, `tools/agent-tx`, `benches`, `fuzz`) → format → unwrap/expect guard → clippy (`-D warnings`) → unit + integration tests
 (dev and release profiles) → public-API docs (`-D warnings`) → contract wasm build →
-README claim audit → docs link check → `agent-tx` format, clippy, tests, and build.
+README claim audit → docs link check → shell script regression tests → `agent-tx` format, clippy, tests, and build.
 The unwrap/expect guard is a grep over the enforcement sources and has no separate
 local command.
 

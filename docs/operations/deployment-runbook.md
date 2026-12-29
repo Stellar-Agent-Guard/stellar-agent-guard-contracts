@@ -2,7 +2,8 @@
 
 The ordered sequence for deploying Stellar Agent Guard: **build → upload → create →
 initialize → install a policy → verify with `status()`**. It is written for the raw
-`stellar` CLI (verified against `stellar-cli` 27.1.0). Sibling repositories
+`stellar` CLI (verified against `stellar-cli` 28.0.0, the version pinned in
+`.github/workflows/host-watch.yml`). Sibling repositories
 (`stellar-agent-guard-sdk`, `stellar-agent-guard-dashboard`) are out of scope.
 
 > **The guard is a custom account, not an ordinary contract.** After `initialize`, the
@@ -20,7 +21,7 @@ the steps in order and record each output.
 
 - [ ] The pinned Rust toolchain and the `wasm32v1-none` target (`rust-toolchain.toml`;
       `rustup` installs it from a clone — confirm with `rustc --version`).
-- [ ] `stellar-cli` 22+ and an RPC endpoint (`testnet`, `futurenet`, or mainnet — this
+- [ ] `stellar-cli` 22+ (verified against 28.0.0) and an RPC endpoint (`testnet`, `futurenet`, or mainnet — this
       contract is **unaudited**; do not put real funds on mainnet).
 - [ ] A funded `deployer` identity for upload/create, and the **admin** identity whose
       address will be installed. `initialize` and `set_policy` must be signed by the admin,
@@ -192,9 +193,14 @@ and `heartbeat_expires_at` is `null` (or absent) regardless of silence.
 Before handing the guard over to the agent loop, run the automated preflight
 script. It calls `agent-tx verify` internally (read-only, no secrets) and
 checks network reachability, the contract address, the installed policy hash,
-and the registered admin signer in one pass:
+and the registered admin signer in one pass. The script expects `agent-tx` on
+`PATH`; build it from the repository root and add the build directory to
+`PATH` first:
 
 ```bash
+cargo build --release --manifest-path tools/agent-tx/Cargo.toml
+export PATH="$PWD/tools/agent-tx/target/release:$PATH"
+
 ./scripts/preflight-deploy.sh \
     --guard      <GUARD_ID>          \
     --network    testnet             \
@@ -215,6 +221,24 @@ EXIT 0  All checks passed. Safe to proceed.
 EXIT 1  One or more checks failed.
 EXIT 3  RPC transport failure — retry or check the endpoint.
 ```
+
+For a private RPC or local sandbox, use `--rpc-url` instead of `--network`.
+A custom endpoint that is not a known preset also needs `--network-passphrase`:
+
+```bash
+./scripts/preflight-deploy.sh \
+    --guard              <GUARD_ID> \
+    --rpc-url            http://127.0.0.1:8000/soroban/rpc \
+    --network-passphrase "Local Network ; 2026" \
+    --admin              <ADMIN_G>
+# → ✅  All checks passed. Safe to proceed.
+```
+
+The script forwards either `--network` or `--rpc-url` to `agent-tx verify`,
+never both, and keeps endpoint URLs and passphrases as single arguments.
+
+Tip: pass `--network` (not `--rpc-url`) for a named preset endpoint, because
+`agent-tx` pairs each preset URL with its network passphrase.
 
 The full option reference is in the script's `--help` output and in
 [`scripts/preflight-deploy.sh`](../../scripts/preflight-deploy.sh).

@@ -212,6 +212,11 @@ touches custom-account dispatch, authorization contexts, or `__check_auth`):
   security model is not implied, but the released WASM hash changes when the
   build channel changes, so treat the artifact as a new release (the
   reproducibility job and `provenance.txt` cover that separately).
+- **`stellar-cli` changes:** the CLI pin lives in the `version` input of
+  [`.github/workflows/host-watch.yml`](.github/workflows/host-watch.yml). When it
+  moves, update the version claims in `README.md`, `docs/installation.md`, the
+  deployment runbook, and the incident-evidence docs, and keep
+  [docs/upgrade-compatibility.md](docs/upgrade-compatibility.md) in sync.
 
 **Absence of an explicit version is itself the signal:** if this section does
 not name the protocol and SDK you are deploying, treat the model as unverified
@@ -277,7 +282,7 @@ seen is still a denial: treat an unknown symbol as **blocked**, log the raw symb
 `Error(Contract, #N)` code from the diagnostics), and do not crash or assume it means `allowed`.
 New reasons may be added in a release; existing reasons are not renamed or repurposed without a
 breaking contract release. The full policy — and why there is no per-event version field — is
-SPEC §9.1 (issue #342).
+SPEC §9.4 (issue #342).
 
 The full mapping — observable error → policy reason → reversal path, with a
 verbatim live capture and the rejection classes — is

@@ -31,7 +31,7 @@ new, long-lived authority?**
   through `__check_auth` and is verified against the single registered `AgentPubkey`.
 - `__check_auth` already distinguishes a heartbeat self-call from every other call:
   `ParsedCall::SelfCall { fname }` is matched at `src/engine.rs:194` and only `heartbeat`
-  is permitted as a self-call.
+  (the liveness update) and `self_lock` are permitted as self-calls.
 - The registered signer is `type Signature = BytesN<64>` — **exactly one key**. Registering a
   distinct heartbeat key therefore requires multi-key support, which is v2 (#2, refined in
   [Multi-Sig Threshold Models](multi-sig-threshold-models.md)).
