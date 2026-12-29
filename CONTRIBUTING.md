@@ -63,6 +63,9 @@ cargo build --release --target wasm32v1-none
 # 7. Check the release WASM for panic/unwrap strings
 bash scripts/check-wasm-panic-strings.sh
 
+# 7b. Regression tests for the preflight and release-gate shell scripts
+bash tests/scripts/run.sh
+
 # 8. Audit README claims, verify docs reachability, and check that the
 #    enforcement-scope statement matches across SPEC §2, README, and
 #    docs/enforcement-scope.md.
@@ -87,6 +90,12 @@ cargo fmt --manifest-path benches/Cargo.toml --check
 cargo clippy --manifest-path benches/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path benches/Cargo.toml
 ```
+
+For the focused policy mutation check (duration bound, recipient allowlist, and
+pause), run `python3 scripts/check-policy-mutations.py`. It applies mutants and
+builds in a temporary copy without changing the working tree; see
+[`docs/contributing.md`](docs/contributing.md#policy-validation-mutation-check)
+for the exact mutation/test pairs.
 
 Two CI jobs sit outside the `ci` job and are not merge requirements. Run the
 determinism check when you touch the build; the `msrv` job is proven by CI (see

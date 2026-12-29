@@ -23,7 +23,6 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 # Run tests (unit + integration, no network needed)
 cargo test
-
 # Run the same suite under the release profile: the shipped wasm is built with
 # --release, so CI tests both (issue #121)
 cargo test --release
@@ -45,6 +44,28 @@ cargo clippy --manifest-path tools/agent-tx/Cargo.toml --all-targets -- -D warni
 cargo test --manifest-path tools/agent-tx/Cargo.toml
 cargo build --release --manifest-path tools/agent-tx/Cargo.toml
 ```
+
+## Policy validation mutation check
+
+Run the focused mutation check with:
+
+```bash
+python3 scripts/check-policy-mutations.py
+```
+
+The script makes three deliberate source mutations in a temporary repository
+copy and runs the corresponding existing unit/host-routed test:
+
+| Mutation | Test expected to fail |
+|---|---|
+| Bypass the `window_secs` upper bound | `window_and_dms_upper_bounds_rejected` |
+| Bypass the recipient allowlist | `recipient_allowlist_enforced_and_escaped` |
+| Ignore the policy pause flag | `paused_policy_blocks_host_routed_transfer_without_spending_window` |
+
+Each mutant must be **killed** (the named test fails); a surviving mutant or a
+test/build error fails the script. It prints killed and surviving counts for
+review and keeps both source edits and Cargo build artifacts in the temporary
+directory, leaving the working tree and its build cache untouched.
 
 ## Coding standards
 

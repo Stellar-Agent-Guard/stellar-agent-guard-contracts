@@ -1,6 +1,6 @@
 # Storage rent and TTL cost model
 
-This note is for operators and contributors maintaining a long-lived guard account. The guard keeps `Policy`, `Window`, `LastHeartbeat`, and `AdminFrozen` in persistent storage. Writes extend each key to the host's maximum TTL (currently about 180 days at the usual five-second ledger close time); successful reads refresh a key to maximum TTL if less than half remains. The `Window` value grows with its spend entries, up to the code-level `MAX_WINDOW_ENTRIES` limit of 8,192.
+This note is for operators and contributors maintaining a long-lived guard account. The guard keeps five keys in instance storage (`Initialized`, `Admin`, `PendingAdmin`, `AgentPubkey`, and `PolicyVersion`) and six in persistent storage (`Policy`, `Window`, `LastHeartbeat`, `AdminFrozen`, `AutoFrozenAt`, and `PolicyRevision`). This is the complete `DataKey` layout described by [SPEC §3](../SPEC.md#3-storage-model) and the [storage table](../README.md#storage). Instance entries have one shared TTL; persistent entries have individual TTLs (see [SPEC §9.5](../SPEC.md#95-persistent-storage-ttl-liveness)). Writes extend the affected entry to the host's maximum TTL (currently about 180 days at the usual five-second ledger close time), and successful reads refresh an entry to maximum TTL if less than half remains. The `Window` value grows with its spend entries, up to the code-level `MAX_WINDOW_ENTRIES` limit of 8,192.
 
 ## Who pays
 
@@ -42,7 +42,7 @@ ScVal encodings are checked into [`tools/agent-tx/guard-storage-keys.json`](../t
 | `Window` | persistent | Spend accounting is unavailable, so admissions fail closed. After restoration the accumulated window is intact. | Successful admitted transfers and `heartbeat` extend it (the window is written on admission); otherwise a read refresh. |
 | `LastHeartbeat` | persistent | The dead-man clock's stored timestamp is unavailable; the account fails closed until restored. Restoration does **not** clear an elapsed grace. | `heartbeat` and `unfreeze` extend it. |
 | `AdminFrozen` | persistent | The freeze flag is unreadable, so authorization fails closed; an unfreeze cannot be processed until restoration. | `freeze` / `unfreeze` extend it. |
-| `AutoFrozenAt` | persistent | The recorded expiry marker is unreadable; enforcement is unaffected because the deadline is derived from `LastHeartbeat`, but telemetry loses the marker. | `refresh_deadman` extends it when it records an expiry. |
+| `AutoFrozenAt` | persistent | The first recorded expiry timestamp is unreadable; enforcement is unaffected because the deadline is derived from `LastHeartbeat`, but telemetry loses the latch marker. | `refresh_deadman` writes the current ledger timestamp once when the DMS is elapsed and no timestamp is recorded. It never rewrites or clears the latch: subsequent calls and later heartbeats/unfreezes do not reset it. |
 | `PolicyRevision` | persistent | The revision join key used by telemetry is unreadable; policy writes fail until restoration. | Any `set_policy`, `revoke_policy`, `pause`/`resume` that flips the flag, or `increase_window_cap`. |
 
 **Alert before the half-life, not at expiry.** A successful read only refreshes an entry when

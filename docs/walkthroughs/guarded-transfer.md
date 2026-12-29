@@ -90,8 +90,29 @@ stellar contract invoke \
   --source guard_admin \
   --send=yes \
   -- set_policy \
-  --config '{ "per_tx_cap": "1000000000", "window_secs": 86400, ... }'
+  --config '{
+    "active_from": 0,
+    "active_until": 0,
+    "allow_any_recipient": false,
+    "asset_caps": [],
+    "assets": ["CBLQLJAG72M4XQRJMQHSKYIFVHQD7LNTNOQH2GRMCMBWMSLBSLTGTJC7"],
+    "blocked_recipients": [],
+    "dms_grace_secs": 86400,
+    "paused": false,
+    "per_tx_cap": "1000000000",
+    "protocol_calls_per_window": 0,
+    "protocols": [],
+    "recipient_window_caps": [],
+    "recipients": ["GDUYLFVFLVISVOM5FK5KTBA446VQQ7NBRRFMLNLKLISKL26LJGKUVRRX"],
+    "window_cap": "10000000000",
+    "window_secs": 86400
+  }'
 ```
+
+The JSON above is a complete, schema-valid `PolicyConfig` (see
+[`policy.schema.json`](../../policy.schema.json)). It uses the Phase-1 testnet
+fixture token and recipient addresses; replace them with your own token and
+treasury addresses.
 
 **What happens inside `set_policy`:**
 1. SPEC §8 validates the config (bounds, duplicate detection, overlap checks). Invalid config returns `InvalidConfig` and leaves the policy unchanged.
@@ -103,13 +124,14 @@ stellar contract invoke \
 
 ## 3. Authorized transfer
 
-The agent wants to send 50 XLM to `treasury_address`. It builds and submits a transaction using `tools/agent-tx`:
+The agent wants to send 50 XLM to `treasury_address`. It builds and submits a transaction using `tools/agent-tx`. Load the agent secret into the environment without echoing it, so it stays out of shell history and process arguments:
 
 ```bash
+read -rsp "Agent secret: " AGENT_SECRET; echo; export AGENT_SECRET
+
 ./tools/agent-tx/target/release/agent-tx transfer \
-  --contract $CONTRACT_ID \
-  --secret $AGENT_SECRET \
-  --asset $XLM_CONTRACT_ADDRESS \
+  --guard $CONTRACT_ID \
+  --token $XLM_CONTRACT_ADDRESS \
   --to $TREASURY_ADDRESS \
   --amount 500000000 \
   --network testnet
@@ -148,9 +170,8 @@ The agent now tries to send 200 XLM (amount 2_000_000_000, which is 200 × 10^7)
 
 ```bash
 ./tools/agent-tx/target/release/agent-tx transfer \
-  --contract $CONTRACT_ID \
-  --secret $AGENT_SECRET \
-  --asset $XLM_CONTRACT_ADDRESS \
+  --guard $CONTRACT_ID \
+  --token $XLM_CONTRACT_ADDRESS \
   --to $TREASURY_ADDRESS \
   --amount 2000000000 \
   --network testnet
@@ -179,9 +200,8 @@ The agent tries to send 10 XLM to `attacker_address`, which is not in `recipient
 
 ```bash
 ./tools/agent-tx/target/release/agent-tx transfer \
-  --contract $CONTRACT_ID \
-  --secret $AGENT_SECRET \
-  --asset $XLM_CONTRACT_ADDRESS \
+  --guard $CONTRACT_ID \
+  --token $XLM_CONTRACT_ADDRESS \
   --to $ATTACKER_ADDRESS \
   --amount 100000000 \
   --network testnet
@@ -202,12 +222,9 @@ data:   { contract: <xlm>, fn_name: transfer, context_index: 0, revision: 1 }
 
 ## 6. Denied call — unknown contract
 
-The agent is prompted (e.g. by a prompt-injection attack) to call an arbitrary DEX contract not in `protocols`:
+The agent is prompted (e.g. by a prompt-injection attack) to call an arbitrary DEX contract not in `protocols`.
 
-```bash
-# The contract is not in the policy's protocols list
-./tools/agent-tx/target/release/agent-tx call --contract $CONTRACT_ID --target $DEX_CONTRACT -- swap ...
-```
+**Current limitation:** `agent-tx` has no generic `invoke`/`call` subcommand yet (its submission commands are `transfer`, `transfer-from`, and `heartbeat`), and the `stellar` CLI cannot sign Soroban auth entries whose address is the guard contract. Until the planned `invoke` subcommand lands (see [`tools/agent-tx/README.md`](../../tools/agent-tx/README.md)), an agent-signed protocol call to an unlisted contract cannot be submitted with the current CLI. The guard still enforces this decision inside `__check_auth` for every authorization context the guard signs; the engine tests `unlisted_asset_is_unknown_contract` and `protocol_and_function_allowlists` in `src/engine.rs` pin the `UnknownContract` outcome.
 
 **Inside `__check_auth`:**
 - `parse_call` classifies the DEX call as `Unknown { contract: dex, fname: swap }` (default-deny: not in `assets` or `protocols`).
