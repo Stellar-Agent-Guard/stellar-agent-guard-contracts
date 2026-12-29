@@ -313,6 +313,7 @@ TTL on every write; see §9.5).
 | `Window` | `WindowState` | persistent | rolling spend ledger for asset transfers (global + per-recipient) |
 | `LastHeartbeat` | `u64` | persistent | unix seconds of last agent heartbeat (0 = never) |
 | `AdminFrozen` | `bool` | persistent | admin-initiated freeze flag |
+| `AutoFrozenAt` | `u64` | persistent | unix seconds when the dead-man switch auto-freeze was first explicitly recorded by `refresh_deadman()` (`0`/absent = not recorded); a once-only telemetry latch that is never rewritten or cleared by later calls, heartbeats, or unfreezes |
 | `PolicyRevision` | `u64` | persistent | policy sequence number; incremented on every `set_policy`/`revoke_policy` and on a `pause()`/`resume()` that actually flips `paused` (issues #289/#290), stamped into `policy_set`/`policy_revoked`/`paused`/`resumed`/`auth_checked` events (§9, issue #38) |
 
 ```rust
@@ -874,7 +875,7 @@ gate can continue to deny authorization.
   derives it from `LastHeartbeat` and ledger time on every authorization, so the account is
   frozen the moment the grace elapses, with zero transactions and zero background writes
   required, and can never be "unfrozen by time passing."
-- **Freeze visibility / Telemetry:** `refresh_deadman()` (permissionless). Because the freeze is lazy, it natively produces no on-chain event. This helper explicitly records `AutoFrozenAt` and emits a `dms_auto_frozen` event if the grace has elapsed. It does not weaken the freeze semantics: the authorization path still derives the decision lazily regardless of this flag (rule #3). It is permissionless because it only records an already-true fact (the account is already frozen).
+- **Freeze visibility / Telemetry:** `refresh_deadman()` (permissionless). Because the freeze is lazy, it natively produces no on-chain event. The first call after the grace has elapsed records `AutoFrozenAt` and emits a `dms_auto_frozen` event; once recorded, the latch is never rewritten or cleared, and later calls (including after a heartbeat or `unfreeze`) are no-ops. It does not weaken the freeze semantics: the authorization path still derives the decision lazily regardless of this flag (rule #3). It is permissionless because it only records an already-true fact (the account is already frozen).
 - **Manual freeze:** `freeze()` (admin) sets `AdminFrozen = true` — immediate, and blocks even a
   live, heartbeating agent.
 - **Agent-initiated self-lock (issue #306):** `self_lock()` is a fixed §6.1 self-call that sets
@@ -1342,12 +1343,11 @@ denied unconditionally.
 ### 6.5 Scenario matrix — decision rows × call kinds
 
 The §4 decision table and the §6 classifications above are two halves of one truth table:
-7 decision rows × 6 call kinds (self, asset transfer, asset other-fn, protocol,
-create-contract, unknown). That table is written out in full, cell by cell, in
+8 decision rows × 6 call kinds (self, asset transfer, asset other-fn, protocol,
+create-contract, unknown), including the pre-decision row 0 for authorization batches over
+`MAX_AUTH_CONTEXTS`. That table is written out in full, cell by cell, in
 [`docs/scenario-matrix.md`](docs/scenario-matrix.md), together with a **coverage map** that
-names the test pinning each cell and enumerates the cells that no test pins yet (currently
-the entire `outside_active_window` row, the `AssetOther` and `CreateContract`
-classification arms, and most of the transaction-level gates × non-SAC kinds).
+names the test pinning each cell and enumerates the cells that no test pins yet.
 
 Read it before changing anything under §4 or §6: it is the shortest path from "I am
 touching this gate" to "which test will catch me", and it is the shortest path from
@@ -2286,9 +2286,9 @@ is where it is legible — is cross-referenced from SECURITY.md.
 
 ### 9.5 Persistent storage TTL liveness
 
-`Policy`, `Window`, `LastHeartbeat`, `AdminFrozen`, and `PolicyRevision` are persistent ledger
-entries. A successful write extends its entry to `env.storage().max_ttl()` ledgers. A successful
-read refreshes the accessed entry to that same TTL when its remaining TTL is below half of
+`Policy`, `Window`, `LastHeartbeat`, `AdminFrozen`, `AutoFrozenAt`, and `PolicyRevision` are
+persistent ledger entries. A successful write extends its entry to `env.storage().max_ttl()`
+ledgers. A successful read refreshes the accessed entry to that same TTL when its remaining TTL is below half of
 `max_ttl()`. The extension target is a TTL duration relative to the current ledger sequence, not
 an absolute sequence number. This thresholded read refresh avoids paying rent on every read while
 keeping frequently accessed guard state away from archival. Because of this refresh, submitting a
