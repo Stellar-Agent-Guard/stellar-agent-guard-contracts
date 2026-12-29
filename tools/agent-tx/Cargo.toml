@@ -13,7 +13,7 @@ description = "Preflight, sign, and submit Soroban txs for the stellar-agent-gua
 
 [dependencies]
 stellar-xdr = { version = "30", features = ["base64", "std"] }
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -55,8 +55,12 @@ pub fn refresh_deadman(env: Env)
 ```
 
 `self_lock` sets the admin-frozen state as a capability-reducing emergency
-stop; only the admin can later clear it with `unfreeze`. `refresh_deadman`
-refreshes the DMS heartbeat and emits the heartbeat event.
+stop; only the admin can later clear it with `unfreeze`. `refresh_deadman` is a
+permissionless telemetry helper: when the DMS grace has elapsed and
+`AutoFrozenAt` is unset, it records that already-true expiry once as
+`AutoFrozenAt` and emits `dms_auto_frozen`. It never rewrites or clears the
+latch, does not refresh the heartbeat, and does not unfreeze the account; later
+heartbeats and unfreezes do not reset it.
 
 ## Policy and status reads
 
