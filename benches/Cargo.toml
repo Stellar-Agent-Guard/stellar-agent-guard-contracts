@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+# Same tested floor as the root crate (issue #759): these binaries link the
+# contract with `testutils`, so the `msrv` CI job type-checks every bench
+# binary on exactly this release. Keep it in step with `rust-version` in the
+# root Cargo.toml; tests/msrv_matrix.rs fails otherwise.
+rust-version = "1.91.0"
 
 [dependencies]
 soroban-sdk = { version = "27", features = ["testutils"] }

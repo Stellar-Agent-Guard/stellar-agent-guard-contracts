@@ -1280,8 +1280,12 @@ local command.
 A second job, `msrv`, reads `rust-version` from `Cargo.toml`
 (currently `1.91.0`), installs that release with the `wasm32v1-none` target, and runs
 clippy, the test suite, and the contract build on it — so the declared minimum is a
-tested fact rather than an aspiration. Formatting stays on the pinned channel in that
-job because rustfmt output is version-sensitive. A third job, `wasm-reproducible`,
+tested fact rather than an aspiration. The same job lints, tests, and builds
+`tools/agent-tx` and lints and tests the `benches` binaries on that release; `fuzz` is
+nightly-only and is pinned by date instead (see
+[Upgrade compatibility](docs/upgrade-compatibility.md#msrv-coverage-by-crate)).
+Formatting stays on the pinned channel in that job because rustfmt output is
+version-sensitive. A third job, `wasm-reproducible`,
 builds the contract twice in clean target directories and fails unless both builds hash
 identically (see [Reproducible builds](#reproducible-builds)). Neither is a required
 check.
