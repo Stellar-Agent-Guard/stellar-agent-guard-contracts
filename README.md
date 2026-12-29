@@ -1057,10 +1057,13 @@ On-chain state, keyed per the `DataKey` enum in `src/types.rs` (SPEC §3):
 | `Admin` | `Address` | instance | policy admin; set at `initialize`, rotated via propose/confirm |
 | `PendingAdmin` | `Address` | instance | proposed admin awaiting confirmation (absent = none pending) |
 | `AgentPubkey` | `BytesN<32>` | instance | the registered agent's Ed25519 public key |
+| `PolicyVersion` | `u32` | instance | policy-model format version recorded by `initialize`; read via `policy_version()` |
 | `Policy` | `PolicyConfig` | persistent | current policy (`None` = default-deny) |
 | `Window` | `WindowState` | persistent | rolling spend ledger (`total` + chronological `entries`) |
 | `LastHeartbeat` | `u64` | persistent | unix seconds of the last agent heartbeat (`0` = never) |
 | `AdminFrozen` | `bool` | persistent | admin-initiated freeze flag |
+| `AutoFrozenAt` | `u64` | persistent | first ledger timestamp at which DMS expiry was explicitly recorded (`0` = not recorded) |
+| `PolicyRevision` | `u64` | persistent | monotonic policy/operational revision join key used by policy and telemetry events |
 
 Instance keys auto-refresh TTL on every invocation; persistent keys are extended to the
 maximum TTL on writes and refreshed to maximum when a read finds less than half the maximum
