@@ -305,7 +305,7 @@ TTL on every write; see §9.5).
 | Key | Type | Kind | Notes |
 |---|---|---|---|
 | `Initialized` | `bool` | instance | one-time flag for `initialize` |
-| `Admin` | `Address` | instance | policy admin; set once at `initialize`, rotated via §7.2 |
+| `Admin` | `Address` | instance | policy admin; set once at `initialize`, rotated via §7.0 |
 | `PendingAdmin` | `Address` | instance | proposed admin awaiting `confirm_admin_rotation`; absent = no rotation pending |
 | `AgentPubkey` | `BytesN<32>` | instance | the agent's Ed25519 public key |
 | `PolicyVersion` | `u32` | instance | policy-model format version written at `initialize` (`POLICY_FORMAT_VERSION`, issue #339); absent before initialization. Read via `policy_version()` (never moved by `set_policy`, `revoke_policy`, or a pause) |
@@ -313,6 +313,7 @@ TTL on every write; see §9.5).
 | `Window` | `WindowState` | persistent | rolling spend ledger for asset transfers (global + per-recipient) |
 | `LastHeartbeat` | `u64` | persistent | unix seconds of last agent heartbeat (0 = never) |
 | `AdminFrozen` | `bool` | persistent | admin-initiated freeze flag |
+| `AutoFrozenAt` | `u64` | persistent | unix seconds when the dead-man switch auto-freeze was first explicitly recorded by `refresh_deadman()` (`0`/absent = not recorded); a once-only telemetry latch that is never rewritten or cleared by later calls, heartbeats, or unfreezes |
 | `PolicyRevision` | `u64` | persistent | policy sequence number; incremented on every `set_policy`/`revoke_policy` and on a `pause()`/`resume()` that actually flips `paused` (issues #289/#290), stamped into `policy_set`/`policy_revoked`/`paused`/`resumed`/`auth_checked` events (§9, issue #38) |
 
 ```rust
@@ -841,9 +842,9 @@ entry points.
 
 | Topic | `AdminFrozen` | `PolicyConfig.paused` |
 |---|---|---|
-| Activation | Admin calls `freeze()`, which sets the persistent `AdminFrozen` flag. | Admin calls `set_policy()` with the complete policy and `paused: true`. |
+| Activation | Admin calls `freeze()`, which sets the persistent `AdminFrozen` flag. | Admin calls `pause()`, which flips `paused` in place (legacy: `set_policy()` with the complete policy and `paused: true`). |
 | What it blocks | The first decision gate rejects each authorization context with `AdminFrozen`, including heartbeat authorization. | The policy gate rejects each authorization context with `Paused`, including heartbeat authorization. |
-| Reversal | Admin calls `unfreeze()`, which clears `AdminFrozen`. It also sets `LastHeartbeat = now`. | Admin calls `set_policy()` again with the complete policy and `paused: false`. |
+| Reversal | Admin calls `unfreeze()`, which clears `AdminFrozen`. It also sets `LastHeartbeat = now`. | Admin calls `resume()`, which flips `paused` in place (legacy: `set_policy()` again with the complete policy and `paused: false`). |
 | Side effects | `freeze()` changes no persistent state besides `AdminFrozen` and emits `EventFrozen`. `unfreeze()` also resets `LastHeartbeat` to now and emits `EventUnfrozen`, re-arming the dead-man clock when its timestamp changes (see §5). | A `set_policy()` that **edits** an installed policy replaces the policy and increments `PolicyRevision`, but leaves the rolling window and the `LastHeartbeat` clock untouched ([issue #289](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/issues/289)): accumulated spend stays counted and a DMS-expired account stays expired. A **first** install (no policy stored, including an install after `revoke_policy`) seeds an empty window and stamps `LastHeartbeat = now`. Both emit `policy_set`, and both apply even when only `paused` was intended to change. The explicit, admin-attested budget reset is `reset_window()` (§7). |
 | Incident-response use | Use `freeze()` for an immediate administrative halt when the installed policy and spend window should remain unchanged. Plan for `unfreeze()` to re-arm the dead-man clock. | Use `set_policy()` when intentionally replacing policy as well as changing pause state; do not treat it as a pause-only operation. It does **not** refund accumulated window spend or restart the dead-man grace — an edit preserves both (issue #289); only a `revoke_policy` → `set_policy` cycle, which is a first install, starts from a fresh window and a fresh grace. For a pause-only change prefer `pause()`/`resume()` (§7), which flip the flag in place. |
 
@@ -874,7 +875,7 @@ gate can continue to deny authorization.
   derives it from `LastHeartbeat` and ledger time on every authorization, so the account is
   frozen the moment the grace elapses, with zero transactions and zero background writes
   required, and can never be "unfrozen by time passing."
-- **Freeze visibility / Telemetry:** `refresh_deadman()` (permissionless). Because the freeze is lazy, it natively produces no on-chain event. This helper explicitly records `AutoFrozenAt` and emits a `dms_auto_frozen` event if the grace has elapsed. It does not weaken the freeze semantics: the authorization path still derives the decision lazily regardless of this flag (rule #3). It is permissionless because it only records an already-true fact (the account is already frozen).
+- **Freeze visibility / Telemetry:** `refresh_deadman()` (permissionless). Because the freeze is lazy, it natively produces no on-chain event. The first call after the grace has elapsed records `AutoFrozenAt` and emits a `dms_auto_frozen` event; once recorded, the latch is never rewritten or cleared, and later calls (including after a heartbeat or `unfreeze`) are no-ops. It does not weaken the freeze semantics: the authorization path still derives the decision lazily regardless of this flag (rule #3). It is permissionless because it only records an already-true fact (the account is already frozen).
 - **Manual freeze:** `freeze()` (admin) sets `AdminFrozen = true` — immediate, and blocks even a
   live, heartbeating agent.
 - **Agent-initiated self-lock (issue #306):** `self_lock()` is a fixed §6.1 self-call that sets
@@ -1342,12 +1343,11 @@ denied unconditionally.
 ### 6.5 Scenario matrix — decision rows × call kinds
 
 The §4 decision table and the §6 classifications above are two halves of one truth table:
-7 decision rows × 6 call kinds (self, asset transfer, asset other-fn, protocol,
-create-contract, unknown). That table is written out in full, cell by cell, in
+8 decision rows × 6 call kinds (self, asset transfer, asset other-fn, protocol,
+create-contract, unknown), including the pre-decision row 0 for authorization batches over
+`MAX_AUTH_CONTEXTS`. That table is written out in full, cell by cell, in
 [`docs/scenario-matrix.md`](docs/scenario-matrix.md), together with a **coverage map** that
-names the test pinning each cell and enumerates the cells that no test pins yet (currently
-the entire `outside_active_window` row, the `AssetOther` and `CreateContract`
-classification arms, and most of the transaction-level gates × non-SAC kinds).
+names the test pinning each cell and enumerates the cells that no test pins yet.
 
 Read it before changing anything under §4 or §6: it is the shortest path from "I am
 touching this gate" to "which test will catch me", and it is the shortest path from
@@ -1359,7 +1359,7 @@ does list gate 6 (`SelfFunctionNotAllowed`) but has no row for contract creation
 ### 6.6 Admin-rotation errors live outside the per-context path
 
 `propose_admin_rotation` / `confirm_admin_rotation` / `cancel_admin_rotation`
-(§7.2) are direct admin entrypoints, not authorizations evaluated by `decide`:
+(§7.0) are direct admin entrypoints, not authorizations evaluated by `decide`:
 they never produce per-context verdicts and never emit `auth_checked`. Two
 errors belong to them alone. `InvalidConfig` is raised when the current admin
 proposes itself (a no-op handover that would emit a misleading event trail).
@@ -1536,7 +1536,7 @@ pub fn propose_admin_rotation(env: Env, new_admin: Address)
     // authoritative until confirmation. Self-proposal -> InvalidConfig.
 pub fn confirm_admin_rotation(env: Env)
     // require_auth(PendingAdmin). Only the proposed admin can confirm: the
-    // confirmation is proof the new key is live (see §7.2). Sets Admin,
+    // confirmation is proof the new key is live (see §7.0). Sets Admin,
     // clears PendingAdmin; no policy revision bump (policy unchanged).
     // No pending rotation -> NoPendingAdmin.
 pub fn cancel_admin_rotation(env: Env)
@@ -1753,7 +1753,7 @@ pub enum CheckResult { Allowed, Blocked(Symbol) }
 // above (e.g. `heartbeat_expired`, `window_cap_exceeded`) — the same string
 // used as the `reason` topic of `auth_checked`. Consumers can therefore treat
 // that table as the exhaustive block-reason vocabulary; an unrecognized symbol
-// is still a denial and must be handled fail-closed (§9.1).
+// is still a denial and must be handled fail-closed (§9.4).
 
 #[contracttype]
 pub struct CheckDetail {
@@ -2244,7 +2244,7 @@ Telemetry consumers and SDK error decoders must distinguish **policy deployment/
 
 On-ledger, Soroban rolls back state and discards events from any failed transaction; during RPC simulation (`simulateTransaction`), pre-classification and malformed-call rejections inside `__check_auth` surface their diagnostic `event_auth_checked` events, whereas policy-config validation failures and cryptographic/host traps emit zero `auth_checked` events.
 
-### 9.1 Reason-symbol vocabulary — compatibility policy (issue #342)
+### 9.4 Reason-symbol vocabulary — compatibility policy (issue #342)
 
 Reason symbols are the contract's most depended-upon **string** surface: they are published as the
 `reason` topic of every `auth_checked` event, as the payload of `CheckResult::Blocked`, and in the
@@ -2286,9 +2286,9 @@ is where it is legible — is cross-referenced from SECURITY.md.
 
 ### 9.5 Persistent storage TTL liveness
 
-`Policy`, `Window`, `LastHeartbeat`, `AdminFrozen`, and `PolicyRevision` are persistent ledger
-entries. A successful write extends its entry to `env.storage().max_ttl()` ledgers. A successful
-read refreshes the accessed entry to that same TTL when its remaining TTL is below half of
+`Policy`, `Window`, `LastHeartbeat`, `AdminFrozen`, `AutoFrozenAt`, and `PolicyRevision` are
+persistent ledger entries. A successful write extends its entry to `env.storage().max_ttl()`
+ledgers. A successful read refreshes the accessed entry to that same TTL when its remaining TTL is below half of
 `max_ttl()`. The extension target is a TTL duration relative to the current ledger sequence, not
 an absolute sequence number. This thresholded read refresh avoids paying rent on every read while
 keeping frequently accessed guard state away from archival. Because of this refresh, submitting a
@@ -2595,14 +2595,12 @@ Scenarios 1–5 were executed against a real testnet deployment; evidence
 
 Scenarios 6–8 are defined below to the same evidentiary standard (reproduction
 steps, contract ID, tx hash or diagnostic output, event topics) and are
-**pending live execution** (tracked by issue #49; the executing PR records the
-hashes in `tests/fixtures/README.md` + `index.json` and closes #49). Scenario 6
-is the scope of issue #5 (agent-key rotation proof) — #5 is absorbed here, not
-duplicated: the executing PR closes both. Until the hashes land, the fixture
+**pending live execution**. The executing PR records the hashes in
+`tests/fixtures/README.md` + `index.json`. Until the hashes land, the fixture
 index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
 `tests/fixtures_index.rs`); the executing PR bumps both to cover 6–8.
 
-6. **Agent-key rotation + old-key rejection** (absorbs issue #5) — admin
+6. **Agent-key rotation + old-key rejection** — admin
    `rotate_agent_key(new_pubkey)` succeeds on-chain (`agent_rotated` event with
    the old/new fingerprints); a transfer signed with the **old** key is
    rejected (host signature-trap error in the enforced simulation — no
@@ -2629,7 +2627,7 @@ index stays at scenarios 1–5 (`schema_version: 1`, `SCENARIO_COUNT = 5` in
      `function_not_allowed`, no hash).
    - **7c deny (unknown contract):** agent-signed call to a contract in
      neither `assets` nor `protocols` is blocked pre-broadcast
-     (`auth_checked`/`blocked`/`protocol_not_allowed`, no hash). No deployment
+     (`auth_checked`/`blocked`/`unknown_contract`, no hash). No deployment
      needed for 7c — any address not in the policy exercises the path.
 8. **Pause gate** — admin installs `paused: true` (hash recorded); an
    agent-signed transfer is blocked pre-broadcast (`auth_checked`/`blocked`/

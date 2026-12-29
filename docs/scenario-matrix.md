@@ -3,7 +3,8 @@
 This is the enforcement truth table for `stellar-agent-guard-contracts`, written as one
 table instead of something you have to reconstruct by mentally combining SPEC §4 and
 SPEC §6. Its second job is to answer **"are we tested?"** as a read rather than a guess:
-every cell in [Table 1](#2-table-1--decision-matrix) is cross-referenced in
+every kind-independent/pre-decision row and classification cell in
+[Table 1](#2-table-1--decision-matrix) is cross-referenced in
 [Table 2](#3-table-2--coverage-map) to the test that pins it, and every cell with no
 pinning test is named in the [gap list](#4-known-coverage-gaps).
 
@@ -23,8 +24,9 @@ what `src/engine.rs` already does and what the test suite already asserts.
 
 ### 1.1 The two axes
 
-**Rows** are the seven rules of the SPEC §4 decision table, in the order `decide()` applies them.
-Rules 1–5 are *transaction-level* gates; rule 6 admits self-calls; rule 7 classifies.
+**Rows** are rules 0–7 of the SPEC §4 decision table, in the order `decide()` applies them.
+Rule 0 rejects an oversized authorization batch; rules 1–5 are transaction-level gates;
+rule 6 admits self-calls; rule 7 classifies and enforces per-context limits.
 
 **Columns** are the six call kinds of SPEC §6, as materialised by the `ParsedCall` enum
 (`src/types.rs`) and produced by `parse_call` (`src/engine.rs`):
@@ -58,11 +60,12 @@ runs once rules 1–6 have passed. The one class of `n/a` that *is* a gap is an 
 
 ### 1.3 Precedence notes (read before trusting any single cell)
 
-1. **First match wins, and gates 1–5 precede classification.** Rules 1–5 are evaluated once
-   per authorization, before any context is parsed. That is why their row in Table 1 is
-   *identical across all six columns*: freeze / dead-man / no-policy / pause / active-window
-   bind **every** call kind, SAC or protocol. This is the SPEC §6 "boundary stated exactly"
-   paragraph, expressed as a table rather than a paragraph.
+1. **First match wins, and gates 1–5 precede classification.** Rule 0 runs first and rejects
+   an oversized authorization batch (>64 contexts) before any gate or context is evaluated.
+   Rules 1–5 are then evaluated once per authorization, before any context is parsed. That is
+   why their row in Table 1 is *identical across all six columns*: freeze / dead-man /
+   no-policy / pause / active-window bind **every** call kind, SAC or protocol. This is the
+   SPEC §6 "boundary stated exactly" paragraph, expressed as a table rather than a paragraph.
 2. **Rules 1–5 are therefore `n/a` *as classification*, not `n/a` as outcome.** The gate does
    not merely fail to apply — it is *not reached* for the classification logic. A call
    blocked at rule 1 is never parsed, never matched against an allowlist, and never touches
@@ -89,17 +92,19 @@ runs once rules 1–6 have passed. The one class of `n/a` that *is* a gap is an 
 
 Rows = SPEC §4 decision-table rules. Columns = SPEC §6 call kinds. Cell = the expected
 first-match outcome of that (rule, kind) pair. This is the "enforcement truth table" the
-issue asks for: 7 × 6 = **42 cells, all filled**.
+issue asks for: 8 × 6 = **48 cells, all filled**. Rule 0 is uniform across kinds because
+it is evaluated before classification.
 
 | SPEC §4 rule | K1 self | K2 asset transfer | K3 asset other-fn | K4 protocol | K5 create-contract | K6 unknown |
 |---|---|---|---|---|---|---|
+| **0.** more than 64 auth contexts | `too_many_auth_contexts` | `too_many_auth_contexts` | `too_many_auth_contexts` | `too_many_auth_contexts` | `too_many_auth_contexts` | `too_many_auth_contexts` |
 | **1.** no `Policy` stored | `no_policy` ᴬ | `no_policy` ᴬ | `no_policy` ᴬ | `no_policy` ᴬ | `no_policy` ᴬ | `no_policy` ᴬ |
 | **2.** `AdminFrozen` set | `admin_frozen` ᴬ | `admin_frozen` ᴬ | `admin_frozen` ᴬ | `admin_frozen` ᴬ | `admin_frozen` ᴬ | `admin_frozen` ᴬ |
 | **3.** dead-man grace elapsed | `heartbeat_expired` ᴬ | `heartbeat_expired` ᴬ | `heartbeat_expired` ᴬ | `heartbeat_expired` ᴬ | `heartbeat_expired` ᴬ | `heartbeat_expired` ᴬ |
 | **4.** `paused` | `paused` ᴬ | `paused` ᴬ | `paused` ᴬ | `paused` ᴬ | `paused` ᴬ | `paused` ᴬ |
 | **5.** outside active window | `outside_active_window` ᴬ | `outside_active_window` ᴬ | `outside_active_window` ᴬ | `outside_active_window` ᴬ | `outside_active_window` ᴬ | `outside_active_window` ᴬ |
 | **6.** self-call admission | **pass** (`heartbeat`, `self_lock`) / `self_function_not_allowed` (any other fname) | `n/a` | `n/a` | `n/a` | `n/a` | `n/a` |
-| **7.** per-context classification | `self_function_not_allowed` | `invalid_amount` → `recipient_not_allowed` → `per_tx_cap_exceeded` → `window_cap_exceeded` → **pass** ᴮ | `function_not_allowed` | `function_not_allowed` / **pass** | `create_contract_not_allowed` | `unknown_contract` |
+| **7.** per-context classification | `self_function_not_allowed` | `invalid_amount` → `recipient_not_allowed` → `per_tx_cap_exceeded` → `window_cap_exceeded` → **pass** ᴮ | `function_not_allowed` | `function_not_allowed` / `protocol_call_rate_exceeded` / **pass** | `create_contract_not_allowed` | `unknown_contract` |
 
 ᴬ = **kind-independent by construction.** The rule's condition is evaluated on account
 state, not on the parsed call, so it is checked before any context is parsed and yields
@@ -133,27 +138,28 @@ with a pointer into the [gap list](#4-known-coverage-gaps). Keys resolve in
 
 | SPEC §4 rule | K1 self | K2 asset transfer | K3 asset other-fn | K4 protocol | K5 create-contract | K6 unknown |
 |---|---|---|---|---|---|---|
+| **0.** `TooManyAuthContexts` | `E-14` | `E-14` | `E-14` | `E-14` | `E-14` | `E-14` |
 | **1.** `NoPolicy` | — gap **G6** | `E-1` `I-7` `I-18` | — gap **G6** | — gap **G6** | — gap **G6** | — gap **G6** |
 | **2.** `AdminFrozen` | — gap **G5** | `E-9` `I-13` | — gap **G3** | — gap **G3** | — gap **G3** | — gap **G3** |
 | **3.** `HeartbeatExpired` | `E-10` `E-12` `I-12` | `E-9` `E-12` `I-12` | — gap **G4** | — gap **G4** | — gap **G4** | — gap **G4** |
 | **4.** `Paused` | — gap **G7** | `E-9` | — gap **G7** | — gap **G7** | — gap **G7** | — gap **G7** |
 | **5.** `OutsideActiveWindow` | `E-12` `I-21` | `E-12` `I-21` | — gap **G1** | — gap **G1** | — gap **G1** | — gap **G1** |
 | **6.** self-call admission | `E-10` `E-11` | `n/a` | `n/a` | `n/a` | `n/a` | `n/a` |
-| **7.** classification | `E-10` `E-11` | `E-2` `E-3` `E-4` `E-5` `E-6` `E-7` `E-8` `E-13` `I-8` `I-9` `I-10` `I-11` `I-4` | — gap **G8** | `E-8` | `I-20` | `E-5` `E-8` |
+| **7.** classification | `E-10` `E-11` | `E-2` `E-3` `E-4` `E-5` `E-6` `E-7` `E-8` `E-13` `I-8` `I-9` `I-10` `I-11` `I-4` | — gap **G8** | `E-8` `E-15` `E-16` `E-17` | `I-20` | `E-5` `E-8` |
 
 ### 3.1 Coverage by call kind (rows = call kinds, columns = gates)
 
 The same information rolled up per kind — this is the view that answers "which gates are
 untested *for the thing I am touching*".
 
-| kind | frozen | dead-man | no-policy | paused | active-window | self-fn | classification | pinned cells |
-|---|---|---|---|---|---|---|---|---|
-| **K1** self | — | `E-10` `E-12` `I-12` | — | — | `E-12` `I-21` | `E-10` `E-11` | `E-10` `E-11` | 5 / 7 |
-| **K2** asset transfer | `E-9` `I-13` | `E-9` `E-12` `I-12` | `E-1` `I-7` `I-18` | `E-9` | `E-12` `I-21` | `n/a` | `E-2`…`E-8`, `E-13`, `I-4`, `I-8`…`I-11` | 7 / 7 |
-| **K3** asset other-fn | — | — | — | — | — | `n/a` | — | **0 / 7** |
-| **K4** protocol | — | — | — | — | — | `n/a` | `E-8` | 1 / 7 |
-| **K5** create-contract | — | — | — | — | — | `n/a` | `I-20` | 1 / 7 |
-| **K6** unknown | — | — | — | — | — | `n/a` | `E-5` `E-8` | 1 / 7 |
+| kind | batch bound (rule 0) | frozen | dead-man | no-policy | paused | active-window | self-fn | classification | pinned cells |
+|---|---|---|---|---|---|---|---|---|---|
+| **K1** self | `E-14` | — | `E-10` `E-12` `I-12` | — | — | `E-12` `I-21` | `E-10` `E-11` | `E-10` `E-11` | 5 / 8 |
+| **K2** asset transfer | `E-14` | `E-9` `I-13` | `E-9` `E-12` `I-12` | `E-1` `I-7` `I-18` | `E-9` | `E-12` `I-21` | `n/a` | `E-2`…`E-8`, `E-13`, `I-4`, `I-8`…`I-11` | 7 / 8 |
+| **K3** asset other-fn | `E-14` | — | — | — | — | — | `n/a` | — | **1 / 8** |
+| **K4** protocol | `E-14` | — | — | — | — | — | `n/a` | `E-8` `E-15` `E-16` `E-17` | 2 / 8 |
+| **K5** create-contract | `E-14` | — | — | — | — | — | `n/a` | `I-20` | 2 / 8 |
+| **K6** unknown | `E-14` | — | — | — | — | — | `n/a` | `E-5` `E-8` | 2 / 8 |
 
 K2 is now the fully covered kind — every gate that can bind a SAC transfer is pinned at both
 layers — which is the correct shape for v1: SAC transfers are the calls whose arguments are
@@ -294,6 +300,8 @@ code 5 and the glossary documents it — but no test ever passes a zero or negat
   inside `decide()`'s protocol arm is unreachable defensive code. SPEC §6.3 and SPEC §4
   rule 7 both list `ProtocolNotAllowed` as an outcome, but on the current parse-then-decide
   structure it cannot fire. See [finding F-2](#f-2-asset_not_allowed-and-protocol_not_allowed-are-unreachable-in-decide).
+  SPEC §11 scenario 7c expects `unknown_contract` for a contract in neither `assets` nor
+  `protocols`, matching the engine.
 - **`asset_not_allowed` (code 20) has no test and cannot have one either.** An unlisted SAC
   is parsed as `Unknown`, not `AssetTransfer`, so it is blocked with `unknown_contract`
   (pinned by `E-5`), never `asset_not_allowed`. SPEC §6.2 states the latter. See
@@ -312,33 +320,37 @@ Ed25519 signatures through the Soroban host auth flow). `W` = `src/window.rs` (l
 
 | key | test | file:line | layer |
 |---|---|---|---|
-| `E-1` | `no_policy_is_default_deny` | [`src/engine.rs:353`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L353) | unit |
-| `E-2` | `allowed_transfer_admits_to_window` | [`src/engine.rs:363`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L363) | unit |
-| `E-3` | `per_tx_cap_enforced` | [`src/engine.rs:376`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L376) | unit |
-| `E-4` | `recipient_allowlist_enforced_and_escaped` | [`src/engine.rs:389`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L389) | unit |
-| `E-5` | `unlisted_asset_is_unknown_contract` | [`src/engine.rs:405`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L405) | unit |
-| `E-6` | `window_cap_blocks_across_transactions_and_rolls_over` | [`src/engine.rs:416`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L416) | unit |
-| `E-7` | `window_checks_all_contexts_before_commit` | [`src/engine.rs:455`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L455) | unit |
-| `E-8` | `protocol_and_function_allowlists` | [`src/engine.rs:472`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L472) | unit |
-| `E-9` | `account_gates_order_beats_calls` | [`src/engine.rs:523`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L523) | unit |
-| `E-10` | `heartbeat_allowed_but_expired_blocked_even_for_heartbeat` | [`src/engine.rs:575`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L575) | unit |
-| `E-11` | `other_self_function_rejected` | [`src/engine.rs:601`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L601) | unit |
-| `E-12` | `heartbeat_expiry_and_active_window_both_firing_reports_heartbeat_expired` | [`src/engine.rs:1463`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1463) | unit |
-| `E-13` | `mixed_multi_context_batch_reports_the_first_failing_context` | [`src/engine.rs:2363`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2363) | unit |
-| `I-4` | `allowed_transaction_succeeds` | [`src/integration_tests.rs:396`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L396) | on-chain |
-| `I-7` | `no_policy_is_default_deny_on_chain` | [`src/integration_tests.rs:495`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L495) | on-chain |
-| `I-8` | `per_tx_cap_violation_blocked_without_window_effect` | [`src/integration_tests.rs:504`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L504) | on-chain |
-| `I-9` | `rolling_window_cap_blocks_and_recovers_after_expiry` | [`src/integration_tests.rs:521`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L521) | on-chain |
-| `I-10` | `recipient_allowlist_blocked` | [`src/integration_tests.rs:538`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L538) | on-chain |
-| `I-11` | `allow_any_recipient_escape_hatch_still_capped` | [`src/integration_tests.rs:549`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L549) | on-chain |
-| `I-12` | `dead_man_switch_freeze_and_admin_reversal` | [`src/integration_tests.rs:562`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L562) | on-chain |
-| `I-13` | `admin_freeze_blocks_immediately_and_unfreeze_restores` | [`src/integration_tests.rs:590`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L590) | on-chain |
-| `I-18` | `revoke_policy_is_instant_default_deny` | [`src/integration_tests.rs:757`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L757) | on-chain |
-| `I-19` | `error_and_block_reason_round_trip` | [`src/integration_tests.rs:771`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L771) | on-chain |
-| `I-20` | `contract_creation_denied_through_real_host_path` | [`src/integration_tests.rs`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs) | on-chain |
-| `I-21` | `unfreeze_does_not_clear_outside_active_window_until_set_policy` | [`src/integration_tests.rs:5407`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L5407) | on-chain |
-| `W-1` | `window_is_genuinely_rolling` | [`src/window.rs:158`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L158) | unit |
-| `W-4` | `exact_boundary_semantics` | [`src/window.rs:170`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L170) | unit |
+| `E-1` | `no_policy_is_default_deny` | [`src/engine.rs:1062`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1062) | unit |
+| `E-2` | `allowed_transfer_admits_to_window` | [`src/engine.rs:1147`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1147) | unit |
+| `E-3` | `per_tx_cap_enforced` | [`src/engine.rs:1366`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1366) | unit |
+| `E-4` | `recipient_allowlist_enforced_and_escaped` | [`src/engine.rs:1406`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1406) | unit |
+| `E-5` | `unlisted_asset_is_unknown_contract` | [`src/engine.rs:1659`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1659) | unit |
+| `E-6` | `window_cap_blocks_across_transactions_and_rolls_over` | [`src/engine.rs:1736`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1736) | unit |
+| `E-7` | `window_checks_all_contexts_before_commit` | [`src/engine.rs:1780`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1780) | unit |
+| `E-8` | `protocol_and_function_allowlists` | [`src/engine.rs:1939`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L1939) | unit |
+| `E-9` | `account_gates_order_beats_calls` | [`src/engine.rs:2180`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2180) | unit |
+| `E-10` | `heartbeat_allowed_but_expired_blocked_even_for_heartbeat` | [`src/engine.rs:2430`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2430) | unit |
+| `E-11` | `other_self_function_rejected` | [`src/engine.rs:2566`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2566) | unit |
+| `E-12` | `heartbeat_expiry_and_active_window_both_firing_reports_heartbeat_expired` | [`src/engine.rs:2270`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2270) | unit |
+| `E-13` | `mixed_multi_context_batch_reports_the_first_failing_context` | [`src/engine.rs:3262`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L3262) | unit |
+| `E-14` | `auth_context_batch_over_limit_fails_before_staging_admissions` | [`src/engine.rs:968`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L968) | unit |
+| `E-15` | `protocol_call_rate_limit_blocks_at_threshold` | [`src/engine.rs:2924`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2924) | unit |
+| `E-16` | `protocol_call_rate_limit_resets_with_window` | [`src/engine.rs:2978`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L2978) | unit |
+| `E-17` | `protocol_call_rate_limit_stages_within_request` | [`src/engine.rs:3048`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/engine.rs#L3048) | unit |
+| `I-4` | `allowed_transaction_succeeds` | [`src/integration_tests.rs:2196`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2196) | on-chain |
+| `I-7` | `no_policy_is_default_deny_on_chain` | [`src/integration_tests.rs:2402`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2402) | on-chain |
+| `I-8` | `per_tx_cap_violation_blocked_without_window_effect` | [`src/integration_tests.rs:2429`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2429) | on-chain |
+| `I-9` | `rolling_window_cap_blocks_and_recovers_after_expiry` | [`src/integration_tests.rs:2478`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2478) | on-chain |
+| `I-10` | `recipient_allowlist_blocked` | [`src/integration_tests.rs:2900`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L2900) | on-chain |
+| `I-11` | `allow_any_recipient_escape_hatch_still_capped` | [`src/integration_tests.rs:3072`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3072) | on-chain |
+| `I-12` | `dead_man_switch_freeze_and_admin_reversal` | [`src/integration_tests.rs:3239`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3239) | on-chain |
+| `I-13` | `admin_freeze_blocks_immediately_and_unfreeze_restores` | [`src/integration_tests.rs:3534`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L3534) | on-chain |
+| `I-18` | `revoke_policy_is_instant_default_deny` | [`src/integration_tests.rs:4714`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L4714) | on-chain |
+| `I-19` | `error_and_block_reason_round_trip` | [`src/integration_tests.rs:5016`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L5016) | on-chain |
+| `I-20` | `contract_creation_denied_through_real_host_path` | [`src/integration_tests.rs:7607`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L7607) | on-chain |
+| `I-21` | `unfreeze_does_not_clear_outside_active_window_until_set_policy` | [`src/integration_tests.rs:7683`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/integration_tests.rs#L7683) | on-chain |
+| `W-1` | `window_is_genuinely_rolling` | [`src/window.rs:873`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L873) | unit |
+| `W-4` | `exact_boundary_semantics` | [`src/window.rs:887`](https://github.com/Stellar-Agent-Guard/stellar-agent-guard-contracts/blob/main/src/window.rs#L887) | unit |
 
 `E-*` and `I-*` keys are allocated in the order tests were added to this map, and they are
 **append-only**: a new pin takes the next free number rather than re-sorting the coverage cells
@@ -348,10 +360,11 @@ hold many unindexed tests between the numbered ones. Gaps in the `I-*` sequence 
 pin no matrix cell — they cover lifecycle, key rotation, heartbeat gas, the event audit, and the
 agent-loop simulation.
 
-The `file:line` column is a point-in-time snapshot and drifts as both files grow; older rows have
-not been re-pointed every time a test landed above them. **The test name is the authoritative
-locator** — `grep -n "fn <name>" src/engine.rs` is always right, the line number is usually
-right, and neither can ever contradict what [Table 2](#3-table-2--coverage-map) claims.
+The `file:line` column is a point-in-time snapshot that can drift as both files grow; the rows
+above were last re-pointed against the test definitions on `main` (issue #736). **The test name
+is the authoritative locator** — `grep -n "fn <name>" src/engine.rs` is always right, the line
+number is usually right, and neither can ever contradict what [Table 2](#3-table-2--coverage-map)
+claims.
 
 ### 5.1 Keeping this document honest
 
