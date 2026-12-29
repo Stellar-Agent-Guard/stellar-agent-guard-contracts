@@ -68,13 +68,10 @@ if [[ -n "$test_output_file" ]]; then
   else
     check_fail "test output file not found: ${test_output_file}"
   fi
-elif (cd "$ROOT_DIR" && cargo test 2>&1) | tee "$test_output" >/dev/null; then
-  # Run in the repository this script belongs to: a `cargo test` in the caller's
-  # working directory would test a different tree (or fail) when the script is
-  # invoked from a subdirectory.
+elif cargo test --locked 2>&1 | tee "$test_output" >/dev/null; then
   test_run_ok=1
 else
-  check_fail "cargo test could not run, so the README test-count claim was not verified"
+  check_fail "cargo test --locked could not run, so the README test-count claim was not verified"
 fi
 
 if [[ "$test_run_ok" -eq 1 ]]; then
@@ -92,7 +89,7 @@ if [[ -f "$WASM" ]]; then
   wasm_hash="$(sha256sum "$WASM" | awk '{print $1}')"
   check_info "Built Wasm SHA-256 is ${wasm_hash}; deterministic builds are checked separately"
 else
-  check_fail "Wasm artifact is missing; run cargo build --release --target wasm32v1-none"
+  check_fail "Wasm artifact is missing; run cargo build --release --locked --target wasm32v1-none"
 fi
 
 if [[ -f "$FIXTURE_INDEX" ]]; then
