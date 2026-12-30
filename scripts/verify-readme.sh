@@ -68,7 +68,10 @@ if [[ -n "$test_output_file" ]]; then
   else
     check_fail "test output file not found: ${test_output_file}"
   fi
-elif cargo test --locked 2>&1 | tee "$test_output" >/dev/null; then
+elif (cd "$ROOT_DIR" && cargo test --locked 2>&1) | tee "$test_output" >/dev/null; then
+  # Anchor cargo to the repository this script belongs to: the marker and the
+  # fixture index are read from $ROOT_DIR, so a test run started in the caller's
+  # directory could verify a different tree against those claims.
   test_run_ok=1
 else
   check_fail "cargo test --locked could not run, so the README test-count claim was not verified"

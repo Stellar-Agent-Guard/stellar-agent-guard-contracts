@@ -32,6 +32,7 @@ cat > "$WORK_DIR/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$PWD" >> "${STUB_CARGO_CWD_LOG:-/dev/null}"
+printf '%s\n' "$*" >> "${STUB_CARGO_ARGS_LOG:-/dev/null}"
 if [[ "${STUB_CARGO_EXIT:-0}" -ne 0 ]]; then
     echo "cargo: simulated failure" >&2
     exit "${STUB_CARGO_EXIT}"
@@ -64,12 +65,14 @@ verify_readme() {
         STUB_CARGO_EXIT="$STUB_CARGO_EXIT" \
         STUB_CARGO_PASS_COUNTS="$STUB_CARGO_PASS_COUNTS" \
         STUB_CARGO_CWD_LOG="$STUB_CARGO_CWD_LOG" \
+        STUB_CARGO_ARGS_LOG="$STUB_CARGO_ARGS_LOG" \
         bash "$SCRIPT" "$@"
 }
 
 STUB_CARGO_EXIT=0
 STUB_CARGO_PASS_COUNTS="3 2"
 STUB_CARGO_CWD_LOG="$WORK_DIR/cargo-cwd.log"
+STUB_CARGO_ARGS_LOG="$WORK_DIR/cargo-args.log"
 
 begin_test "matching test-count marker and fixture claims pass"
 make_tree 5
@@ -100,7 +103,7 @@ make_tree 5
 STUB_CARGO_EXIT=1
 verify_readme
 assert_eq 1 "$RUN_STATUS" "cargo failure exits 1"
-assert_contains "$RUN_OUT" "cargo test could not run" "error explains the missing evidence"
+assert_contains "$RUN_OUT" "cargo test --locked could not run" "error explains the missing evidence"
 STUB_CARGO_EXIT=0
 
 begin_test "--test-output reuses an existing passing report instead of rerunning cargo"
@@ -157,11 +160,14 @@ assert_contains "$RUN_OUT" "missing from README" "error names the unlisted hash"
 begin_test "cargo test runs in the script's repository, not the caller's directory"
 make_tree 5
 : > "$STUB_CARGO_CWD_LOG"
+: > "$STUB_CARGO_ARGS_LOG"
 run_in_dir "$WORK_DIR/elsewhere" env PATH="$WORK_DIR/bin:$PATH" \
     STUB_CARGO_EXIT="$STUB_CARGO_EXIT" \
     STUB_CARGO_PASS_COUNTS="$STUB_CARGO_PASS_COUNTS" \
-    STUB_CARGO_CWD_LOG="$STUB_CARGO_CWD_LOG" bash "$SCRIPT"
+    STUB_CARGO_CWD_LOG="$STUB_CARGO_CWD_LOG" \
+    STUB_CARGO_ARGS_LOG="$STUB_CARGO_ARGS_LOG" bash "$SCRIPT"
 assert_eq 0 "$RUN_STATUS" "invoked from another directory exits 0"
 assert_eq "$WORK_DIR" "$(cat "$STUB_CARGO_CWD_LOG")" "cargo test ran in the repository root"
+assert_contains "$(cat "$STUB_CARGO_ARGS_LOG")" "--locked" "cargo runs against the lockfile"
 
 finish
