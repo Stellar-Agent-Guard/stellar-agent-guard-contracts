@@ -19,7 +19,8 @@
 #   4. Keep each copy's "full statement: SPEC §2" link.
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly SPEC_FILE="${ROOT_DIR}/SPEC.md"
 readonly README_FILE="${ROOT_DIR}/README.md"
 readonly SCOPE_FILE="${ROOT_DIR}/docs/enforcement-scope.md"
@@ -108,12 +109,15 @@ printf '%s\n' '======================================='
 # Negative + positive self-test for the self-call matcher (issue #717). Runs on
 # every invocation, so the stale wording that previously slipped through is a
 # permanent regression case without changing how CI calls this script.
+# The backticks in these two literals are Markdown, not command substitution.
+# shellcheck disable=SC2016
 if self_call_copy_ok 'Self-call restriction (only `heartbeat` allowed)'; then
   check_fail 'negative self-test: stale heartbeat-only self-call wording was accepted'
 else
   check_pass 'negative self-test: stale heartbeat-only self-call wording is rejected'
 fi
 
+# shellcheck disable=SC2016
 if self_call_copy_ok 'Self-call restriction (only `heartbeat` and `self_lock` are admitted)'; then
   check_pass 'positive self-test: heartbeat + self_lock self-call wording is accepted'
 else

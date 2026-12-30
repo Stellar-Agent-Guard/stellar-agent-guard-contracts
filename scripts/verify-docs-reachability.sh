@@ -4,7 +4,8 @@
 # resolve to existing files.
 set -euo pipefail
 
-readonly ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly ROOT_DIR
 readonly DOCS_DIR="${ROOT_DIR}/docs"
 readonly SUMMARY_FILE="${DOCS_DIR}/SUMMARY.md"
 readonly ALLOWLIST_FILE="${DOCS_DIR}/.summary-allowlist"
