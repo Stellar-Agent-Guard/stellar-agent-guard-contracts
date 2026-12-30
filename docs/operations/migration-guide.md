@@ -70,10 +70,13 @@ address whose agent key you do not control.
 
 Install the policy the agent will operate under *before* the balance moves:
 
+<!-- policy-json: valid -->
 ```bash
 stellar contract invoke --id <GUARD_ID> --network testnet \
   --source-account <ADMIN_ALIAS> --send=yes -- set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [], "blocked_recipients": [], "recipient_window_caps": [],
+    "protocol_calls_per_window": 0,
     "assets": ["<SAC_ID>"], "dms_grace_secs": 0, "paused": false,
     "per_tx_cap": "100", "protocols": [], "recipients": ["<RECIPIENT_G>"],
     "window_cap": "500", "window_secs": 86400 }'
@@ -171,11 +174,14 @@ the admin key are unavailable, see the
 If you still hold the agent key, the exit is a deliberate, bounded policy that lets that key
 send the balance to one address you control, then a revoke:
 
+<!-- policy-json: valid -->
 ```bash
 # 1. Admin: a temporary exit policy. One recipient, caps at the balance, DMS off.
 stellar contract invoke --id <GUARD_ID> --network testnet \
   --source-account <ADMIN_ALIAS> --send=yes -- set_policy --config '{
     "active_from": 0, "active_until": 0, "allow_any_recipient": false,
+    "asset_caps": [], "blocked_recipients": [], "recipient_window_caps": [],
+    "protocol_calls_per_window": 0,
     "assets": ["<SAC_ID>"], "dms_grace_secs": 0, "paused": false,
     "per_tx_cap": "<BALANCE>", "protocols": [], "recipients": ["<WITHDRAW_G>"],
     "window_cap": "0", "window_secs": 86400 }'
